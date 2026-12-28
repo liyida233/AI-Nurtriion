@@ -54,8 +54,8 @@ func (s Service) DeleteFood(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s Service) ListMeals(ctx context.Context, userID string) ([]models.MealLog, error) {
-	return s.repo.ListMeals(ctx, userID)
+func (s Service) ListMeals(ctx context.Context, userID string, from, until time.Time) ([]models.MealLog, error) {
+	return s.repo.ListMeals(ctx, userID, from, until)
 }
 
 func (s Service) GetMeal(ctx context.Context, userID, id string) (models.MealLog, error) {
@@ -149,5 +149,5 @@ func parseMealTime(value string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, errors.New("mealTime must be RFC3339 datetime")
 	}
-	return parsed, nil
+	return parsed.In(time.Local), nil
 }

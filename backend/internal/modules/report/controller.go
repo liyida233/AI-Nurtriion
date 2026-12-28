@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"os"
 
+	"ai-nutrition/backend/internal/config"
 	"ai-nutrition/backend/internal/httpctx"
 	"ai-nutrition/backend/internal/models"
+	"ai-nutrition/backend/internal/modules/recommendation"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -16,11 +18,17 @@ import (
 
 type Controller struct {
 	service Service
+	limiter recommendation.Service
 }
 
-func RegisterRoutes(router *gin.RouterGroup, db *gorm.DB, _ *redis.Client) {
-	controller := Controller{service: NewService(db)}
+func RegisterRoutes(router *gin.RouterGroup, db *gorm.DB, cfg config.Config, redisClient *redis.Client) {
+	service := NewService(db)
+	if recommendation.HasLiveProvider(cfg) {
+		service = service.WithProvider(recommendation.NewProvider(cfg))
+	}
+	controller := Controller{service: service, limiter: recommendation.NewService(cfg, db, redisClient)}
 	router.GET("", controller.List)
+	router.GET("/options", func(ctx *gin.Context) { httpctx.OK(ctx, gin.H{"aiCommentary": service.provider != nil}) })
 	router.POST("/generate", controller.Generate)
 	router.GET("/schedule", controller.Schedule)
 	router.PUT("/schedule", controller.SaveSchedule)
@@ -71,6 +79,12 @@ func (c Controller) Generate(ctx *gin.Context) {
 	var req GenerateRequest
 	if !bind(ctx, &req) {
 		return
+	}
+	if req.IncludeAI && c.service.provider != nil {
+		if err := c.limiter.CheckRateLimit(ctx.Request.Context(), userID); err != nil {
+			httpctx.Error(ctx, http.StatusTooManyRequests, "AI request limit reached. Generate a standard report or try again later.")
+			return
+		}
 	}
 	report, err := c.service.Generate(ctx.Request.Context(), userID, req)
 	respondCreated(ctx, report, err)
@@ -164,7 +178,7 @@ func respond(ctx *gin.Context, data any, err error) {
 		if message == "period must be daily, weekly, monthly, or custom" ||
 			message == "startDate is required for custom period" ||
 			message == "endDate is required for custom period" ||
-			message == "endDate must be after startDate" {
+			message == "endDate must be after startDate" || message == "custom period cannot exceed 366 days" {
 			status = http.StatusBadRequest
 		}
 		if status == http.StatusInternalServerError {

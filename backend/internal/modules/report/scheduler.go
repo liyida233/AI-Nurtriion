@@ -46,7 +46,7 @@ func (s Service) generateScheduledPeriod(ctx context.Context, userID, period str
 	id := uuid.NewSHA1(uuid.NameSpaceURL, []byte(key)).String()
 	exists, err := s.repo.Exists(ctx, id)
 	if err == nil && !exists {
-		_, err = s.generate(ctx, userID, id, period, start, next.Add(-time.Nanosecond))
+		_, err = s.generate(ctx, userID, id, period, start, next.Add(-time.Nanosecond), false)
 	}
 	if err != nil && ctx.Err() == nil {
 		slog.Error("could not generate scheduled report", "period", period, "error", err)

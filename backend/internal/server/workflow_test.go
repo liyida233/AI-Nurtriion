@@ -109,16 +109,27 @@ func TestFitnessWorkflow(t *testing.T) {
 		saved.Session = records[0]
 	}
 	call(http.MethodDelete, "/workouts/"+saved.Session.ID, other, nil, http.StatusNotFound)
-	if got := summary(); got.TrainingVolume != 1200 {
+	if got := summary(); got.TrainingVolume != 1200 || got.EstimatedWorkoutCount != 1 || got.EstimatedWorkoutKcal <= 0 {
 		t.Fatalf("weekly cache did not refresh: got %.0f", got.TrainingVolume)
 	}
 	foods := decodeData[[]models.FoodItem](t, call(http.MethodGet, "/nutrition/foods", owner, nil, http.StatusOK))
-	call(http.MethodPost, "/nutrition/meals", owner, map[string]any{
+	firstMeal := decodeData[struct {
+		Meal models.MealLog `json:"meal"`
+	}](t, call(http.MethodPost, "/nutrition/meals", owner, map[string]any{
 		"foodItemId": foods[0].ID, "mealType": "lunch", "quantity": 2, "mealTime": time.Now().Format(time.RFC3339),
-	}, http.StatusCreated)
+	}, http.StatusCreated))
 	if got := summary(); got.CaloriesIn != foods[0].Calories*2 || got.MealLogDays != 1 || got.CalorieStatus != "insufficient_meal_coverage" {
 		t.Fatalf("unexpected incomplete nutrition summary: %+v", got)
 	}
+	tmpl := decodeData[models.MealTemplate](t, call(http.MethodPost, "/nutrition/templates", owner,
+		map[string]any{"name": "Typical lunch", "mealIds": []string{firstMeal.Meal.ID}}, http.StatusCreated))
+	replay := map[string]string{"mealTime": time.Now().Format(time.RFC3339)}
+	call(http.MethodPost, "/nutrition/templates/"+tmpl.ID+"/log", other, replay, http.StatusNotFound)
+	copies := decodeData[[]models.MealLog](t, call(http.MethodPost, "/nutrition/templates/"+tmpl.ID+"/log", owner, replay, http.StatusCreated))
+	if len(copies) != 1 || copies[0].TotalCalories != firstMeal.Meal.TotalCalories || copies[0].ID == firstMeal.Meal.ID {
+		t.Fatalf("template did not reproduce the logged meal: %+v", copies)
+	}
+	call(http.MethodDelete, "/nutrition/meals/"+copies[0].ID, owner, nil, http.StatusOK)
 
 	weights := make([]models.BodyRecord, 31)
 	for i := range weights {
@@ -149,6 +160,14 @@ func TestFitnessWorkflow(t *testing.T) {
 	unchanged := decodeData[models.Goal](t, call(http.MethodGet, "/goals/"+goal.ID, owner, nil, http.StatusOK))
 	if unchanged.Priority != "low" || len(unchanged.Milestones) != 3 || !unchanged.Milestones[0].Completed {
 		t.Fatalf("failed goal edit changed data: %+v", unchanged)
+	}
+	if got := summary(); len(got.GoalProgress) != 1 || got.GoalProgress[0].Actual == nil ||
+		*got.GoalProgress[0].Actual != 1 || got.GoalProgress[0].Target != 3 || len(got.DailyTrend) != 7 {
+		t.Fatalf("unexpected goal or daily trend: %+v", got)
+	}
+	if got := summary(); got.PreviousPeriod == nil || !got.PreviousPeriod.EndDate.Before(got.StartDate) ||
+		got.PreviousPeriod.StartDate.Year() < 2000 {
+		t.Fatalf("invalid previous comparison period: %+v", got.PreviousPeriod)
 	}
 
 	request := map[string]string{"type": "weekly"}
@@ -234,8 +253,41 @@ func TestFitnessWorkflow(t *testing.T) {
 	call(http.MethodPost, "/auth/logout", owner, nil, http.StatusOK)
 	call(http.MethodGet, "/auth/me", owner, nil, http.StatusUnauthorized)
 	credentials["name"] = ""
-	call(http.MethodPost, "/auth/login", "", credentials, http.StatusOK)
+	login := func() string {
+		return decodeData[struct {
+			Token string `json:"token"`
+		}](t, call(http.MethodPost, "/auth/login", "", credentials, http.StatusOK)).Token
+	}
+	ownerLoggedIn := login()
 	call(http.MethodGet, "/auth/me", owner, nil, http.StatusUnauthorized)
+
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, err := io.ReadAll(r.Body)
+		if err != nil || r.URL.Path != "/chat/completions" || !bytes.Contains(request, []byte("goalProgress")) {
+			t.Error("report provider request did not include structured goal metrics")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
+			"message": map[string]string{"content": `{"suggestions":["Review your recorded training volume alongside your goal."]}`},
+		}}})
+	}))
+	defer remote.Close()
+	router = New(config.Config{JWTSecret: "integration-test-secret", AIProvider: "openai_compatible", AIAPIKey: "test-only", AIBaseURL: remote.URL, AIModel: "test-model"}, db, redisClient)
+	reportWithAI := decodeData[struct {
+		Report models.ProgressReport `json:"report"`
+	}](t,
+		call(http.MethodPost, "/reports/generate", ownerLoggedIn, map[string]any{"periodType": "weekly", "includeAi": true}, http.StatusCreated))
+	if !strings.Contains(reportWithAI.Report.Summary, "AI commentary\n- Review your recorded training volume") {
+		t.Fatal("validated report commentary was not saved")
+	}
+	remote.Close()
+	offlineReport := decodeData[struct {
+		Report models.ProgressReport `json:"report"`
+	}](t,
+		call(http.MethodPost, "/reports/generate", ownerLoggedIn, map[string]any{"periodType": "weekly", "includeAi": true}, http.StatusCreated))
+	if !strings.Contains(offlineReport.Report.Summary, "AI commentary unavailable") ||
+		!strings.Contains(offlineReport.Report.Summary, "1200 kg") {
+		t.Fatal("provider failure did not preserve the calculated report")
+	}
 }
 
 func decodeData[T any](t *testing.T, response *httptest.ResponseRecorder) T {

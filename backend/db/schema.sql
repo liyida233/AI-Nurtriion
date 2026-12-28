@@ -212,3 +212,13 @@ CREATE TABLE IF NOT EXISTS report_schedules (
   monthly BOOLEAN NOT NULL DEFAULT FALSE,
   CONSTRAINT fk_report_schedules_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS meal_templates (
+  id CHAR(36) PRIMARY KEY,
+  user_id CHAR(36) NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  items JSON NOT NULL,
+  created_at DATETIME(6) NOT NULL,
+  INDEX idx_meal_templates_user_id (user_id),
+  CONSTRAINT fk_meal_templates_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);

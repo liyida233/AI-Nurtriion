@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"ai-nutrition/backend/internal/httpctx"
+	"ai-nutrition/backend/internal/modules/shared"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -70,7 +71,12 @@ func (c Controller) ListSessions(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	sessions, err := c.service.ListSessions(ctx.Request.Context(), userID)
+	from, until, err := shared.JournalRange(ctx.Query("from"), ctx.Query("to"))
+	if err != nil {
+		httpctx.Error(ctx, http.StatusBadRequest, err.Error())
+		return
+	}
+	sessions, err := c.service.ListSessions(ctx.Request.Context(), userID, from, until)
 	respond(ctx, sessions, err)
 }
 

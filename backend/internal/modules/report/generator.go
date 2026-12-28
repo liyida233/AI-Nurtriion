@@ -34,6 +34,21 @@ func BuildNarrativeSummary(summary analytics.DashboardSummary) string {
 		lines = append(lines, fmt.Sprintf("Previous period (%s to %s): %d workout sessions and %.0f kg of recorded training volume.",
 			comparison.StartDate.Format("2006-01-02"), comparison.EndDate.Format("2006-01-02"), comparison.WorkoutSessions, comparison.TrainingVolume))
 	}
+	if summary.EstimatedWorkoutCount > 0 {
+		lines = append(lines, fmt.Sprintf("Logged workouts: about %.0f kcal across %d estimable sessions. This value is separate from TDEE.",
+			summary.EstimatedWorkoutKcal, summary.EstimatedWorkoutCount))
+	}
+	for _, goal := range summary.GoalProgress {
+		metric := strings.ReplaceAll(goal.Metric, "_", " ")
+		if goal.Metric == "sessions_per_week" {
+			metric = "sessions in this period"
+		}
+		actual := "insufficient data"
+		if goal.Actual != nil {
+			actual = fmt.Sprintf("%.1f", *goal.Actual)
+		}
+		lines = append(lines, fmt.Sprintf("Goal (%s): %s logged, target %.1f.", metric, actual, goal.Target))
+	}
 	if summary.TotalMilestones > 0 {
 		lines = append(lines, fmt.Sprintf("Goals: %d active goals. Milestone adherence: %.0f%% (%d of %d).", summary.ActiveGoals, summary.GoalAdherence, summary.CompletedMilestones, summary.TotalMilestones))
 	} else {
@@ -65,8 +80,9 @@ func WritePDF(output io.Writer, narrative string) error {
 	pdf.Ln(8)
 	pdf.SetTextColor(32, 47, 62)
 	pdf.SetFont("Helvetica", "", 12)
+	translate := pdf.UnicodeTranslatorFromDescriptor("")
 	for _, line := range strings.Split(narrative, "\n") {
-		pdf.MultiCell(0, 7, line, "", "L", false)
+		pdf.MultiCell(0, 7, translate(line), "", "L", false)
 		pdf.Ln(3)
 	}
 	return pdf.Output(output)

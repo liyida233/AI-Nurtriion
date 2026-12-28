@@ -2,6 +2,7 @@ package nutrition
 
 import (
 	"context"
+	"time"
 
 	"ai-nutrition/backend/internal/models"
 	"gorm.io/gorm"
@@ -36,14 +37,18 @@ func (r Repository) DeleteFood(ctx context.Context, id string) (int64, error) {
 	return result.RowsAffected, result.Error
 }
 
-func (r Repository) ListMeals(ctx context.Context, userID string) ([]models.MealLog, error) {
+func (r Repository) ListMeals(ctx context.Context, userID string, from, until time.Time) ([]models.MealLog, error) {
 	var meals []models.MealLog
-	err := r.db.WithContext(ctx).
+	query := r.db.WithContext(ctx).
 		Preload("FoodItem").
 		Where("user_id = ?", userID).
-		Order("meal_time desc").
-		Limit(100).
-		Find(&meals).Error
+		Order("meal_time DESC, id DESC")
+	if from.IsZero() {
+		query = query.Limit(100)
+	} else {
+		query = query.Where("meal_time >= ? AND meal_time < ?", from, until)
+	}
+	err := query.Find(&meals).Error
 	return meals, err
 }
 

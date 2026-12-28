@@ -2,16 +2,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
+	"os"
 
 	"ai-nutrition/backend/internal/cache"
 	"ai-nutrition/backend/internal/config"
 	"ai-nutrition/backend/internal/database"
 	"ai-nutrition/backend/internal/modules/report"
 	"ai-nutrition/backend/internal/server"
+	"github.com/joho/godotenv"
 )
 
 func main() {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Fatal("could not load backend .env")
+	}
 	cfg := config.Load()
 
 	db, err := database.Connect(cfg)

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"ai-nutrition/backend/internal/httpctx"
+	"ai-nutrition/backend/internal/modules/shared"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -23,6 +24,10 @@ func RegisterRoutes(router *gin.RouterGroup, db *gorm.DB, redisClient *redis.Cli
 	router.GET("/meals/:id", controller.GetMeal)
 	router.PUT("/meals/:id", controller.UpdateMeal)
 	router.DELETE("/meals/:id", controller.DeleteMeal)
+	router.GET("/templates", controller.ListTemplates)
+	router.POST("/templates", controller.SaveTemplate)
+	router.POST("/templates/:id/log", controller.LogTemplate)
+	router.DELETE("/templates/:id", controller.DeleteTemplate)
 }
 
 func RegisterAdminRoutes(router *gin.RouterGroup, db *gorm.DB, redisClient *redis.Client) {
@@ -70,7 +75,12 @@ func (c Controller) ListMeals(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	meals, err := c.service.ListMeals(ctx.Request.Context(), userID)
+	from, until, err := shared.JournalRange(ctx.Query("from"), ctx.Query("to"))
+	if err != nil {
+		httpctx.Error(ctx, http.StatusBadRequest, err.Error())
+		return
+	}
+	meals, err := c.service.ListMeals(ctx.Request.Context(), userID, from, until)
 	respond(ctx, meals, err)
 }
 

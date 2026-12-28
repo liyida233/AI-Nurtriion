@@ -75,7 +75,13 @@ type DashboardSummary = {
   completedMilestones: number;
   totalMilestones: number;
   goalAdherence: number;
-  previousPeriod?: { startDate: string; endDate: string; workoutSessions: number; trainingVolume: number };
+  previousPeriod?: { startDate: string; endDate: string; workoutSessions: number; trainingVolume: number; caloriesIn: number; mealLogDays: number };
+  goalProgress: { metric: string; target: number; actual: number | null; status: string }[];
+  estimatedWorkoutKcal: number;
+  estimatedWorkoutCount: number;
+  dailyTrend: {date: string; workoutSessions: number; trainingVolume: number; calories: number | null; weightKg: number | null}[];
+  weightOutlook: string;
+  weightLogWarning: boolean;
 };
 
 type Exercise = {
@@ -129,6 +135,12 @@ type MealLog = {
   totalProtein: number;
   totalCarbs: number;
   totalFat: number;
+};
+
+type MealTemplate = {
+  id: string;
+  name: string;
+  items: {foodItemId: string; mealType: string; quantity: number}[];
 };
 
 type BodyRecord = {
@@ -507,12 +519,34 @@ function Dashboard({
         ))}
       </div>
       {summary?.previousPeriod && (
-        <Panel title="Workout Period Comparison">
+        <Panel title="Period Comparison">
           <p className="muted">Previous range: {formatDate(summary.previousPeriod.startDate)} to {formatDate(summary.previousPeriod.endDate)}</p>
           <div className="split-row"><span>Sessions, current / previous</span><strong>{summary.workoutSessions} / {summary.previousPeriod.workoutSessions}</strong></div>
           <div className="split-row"><span>Training volume, current / previous</span><strong>{round(summary.trainingVolume)} / {round(summary.previousPeriod.trainingVolume)} kg</strong></div>
+          <div className="split-row"><span>Logged calories, current / previous</span><strong>{round(summary.caloriesIn)} / {round(summary.previousPeriod.caloriesIn)} kcal</strong></div>
+          <div className="split-row"><span>Meal log days, current / previous</span><strong>{summary.mealLogDays} / {summary.previousPeriod.mealLogDays}</strong></div>
         </Panel>
       )}
+      {summary?.goalProgress?.length ? (
+        <Panel title="Targets vs Actual">
+          <DataTable headers={["Metric", "Target", "Actual", "Status"]} empty="No measurable goals"
+            rows={summary.goalProgress.map((goal) => [
+              goal.metric === "sessions_per_week" ? "Workout sessions in range" : readable(goal.metric),
+              goal.target.toFixed(1),
+              goal.actual === null ? "Insufficient data" : goal.actual.toFixed(1),
+              readable(goal.status)
+            ])} />
+        </Panel>
+      ) : null}
+      {summary && (
+        <Panel title="Energy and Body Progress">
+          <div className="split-row"><span>Estimated daily expenditure (TDEE)</span><strong>{summary.estimatedTdee > 0 ? `${round(summary.estimatedTdee)} kcal` : "No estimate"}</strong></div>
+          <div className="split-row"><span>Estimated energy from logged workouts</span><strong>{summary.estimatedWorkoutCount ? `${round(summary.estimatedWorkoutKcal)} kcal · ${summary.estimatedWorkoutCount} sessions` : "No estimate"}</strong></div>
+          <div className="split-row"><span>Short-term weight outlook</span><strong>{readable(summary.weightOutlook)}</strong></div>
+          {summary.weightLogWarning && <p className="notice">A sharp day-to-day weight change was logged. Check the entries before interpreting the trend.</p>}
+        </Panel>
+      )}
+      {summary?.dailyTrend?.length ? <TrendPanel trend={summary.dailyTrend} /> : null}
       {summary?.recentWeightDirection && (
         <div className="muted">Recent weight direction (14 days): {readable(summary.recentWeightDirection)}</div>
       )}
@@ -556,6 +590,30 @@ function Dashboard({
       </section>
     </section>
   );
+}
+
+function TrendPanel({ trend }: { trend: DashboardSummary["dailyTrend"] }) {
+  const [metric, setMetric] = useState<"trainingVolume" | "calories" | "weightKg">("trainingVolume");
+  const values = trend.flatMap((day, i) => day[metric] === null ? [] : [{i, value: day[metric]!}]);
+  const low = metric === "weightKg" ? Math.min(...values.map(({value}) => value)) - 0.5 : 0;
+  const high = Math.max(low + 1, ...values.map(({value}) => value));
+  const points = values.map(({i, value}) => ({x: 44 + i / Math.max(1, trend.length - 1) * 620, y: 120 - (value - low) / (high - low) * 98}));
+  const label = {trainingVolume: "Training volume (kg)", calories: "Logged calories (kcal)", weightKg: "Recorded weight (kg)"}[metric];
+  const path = points.map(({x, y}, i) => `${i && (metric === "weightKg" || values[i].i === values[i - 1].i + 1) ? "L" : "M"}${x},${y}`).join(" ");
+  return <Panel title="Daily Trends">
+    <div className="filter-row"><label>Metric<select value={metric} onChange={(event) => setMetric(event.target.value as typeof metric)}>
+      <option value="trainingVolume">Training volume</option><option value="calories">Logged calories</option><option value="weightKg">Recorded weight</option>
+    </select></label></div>
+    {points.length > 0 ? <svg className="trend-chart" viewBox="0 0 700 155" role="img" aria-label={label}>
+      <line x1="44" x2="664" y1="120" y2="120" stroke="#aebdca" />
+      <text x="38" y="25" textAnchor="end">{Math.round(high)}</text>
+      <text x="38" y="123" textAnchor="end">{Math.round(low)}</text>
+      <path d={path} fill="none" stroke="#08786c" strokeWidth="2.5" />
+      {points.map(({x, y}, i) => <circle key={i} cx={x} cy={y} r="3" fill="#08786c"><title>{trend[values[i].i].date}: {values[i].value.toFixed(1)}</title></circle>)}
+      <text x="44" y="146">{trend[0].date}</text>
+      {trend.length > 1 && <text x="664" y="146" textAnchor="end">{trend[trend.length - 1].date}</text>}
+    </svg> : <EmptyState text="No records for this metric in the selected range" />}
+  </Panel>;
 }
 
 function ProfilePanel({ token, onChanged, setMessage }: PanelProps) {
@@ -609,6 +667,13 @@ function WorkoutPanel({ token, onChanged, setMessage }: PanelProps) {
   const [editing, setEditing] = useState<WorkoutSession | null>(null);
   const [exerciseSearch, setExerciseSearch] = useState("");
   const [selectedWorkoutDate, setSelectedWorkoutDate] = useState(today());
+  const [extraEntries, setExtraEntries] = useState<Array<{exerciseId: string; sets: number; reps: number; weightKg: number; restSec: number}>>([]);
+
+  function editWorkout(session: WorkoutSession | null) {
+    setEditing(session);
+    setExtraEntries((session?.entries ?? []).slice(1).map(({exerciseId, sets, reps, weightKg, restSec}) =>
+      ({exerciseId, sets, reps, weightKg, restSec})));
+  }
 
   const filteredExercises = useMemo(() => {
     const keyword = exerciseSearch.trim().toLowerCase();
@@ -640,15 +705,15 @@ function WorkoutPanel({ token, onChanged, setMessage }: PanelProps) {
   async function reload() {
     const [exerciseResult, sessionResult] = await Promise.all([
       api<Exercise[]>("/workouts/exercises", {}, token),
-      api<WorkoutSession[]>("/workouts", {}, token)
+      api<WorkoutSession[]>(`/workouts?from=${selectedWorkoutDate}&to=${selectedWorkoutDate}`, {}, token)
     ]);
     if (exerciseResult.data) setExercises(exerciseResult.data);
     if (sessionResult.data) setSessions(sessionResult.data);
   }
 
   useEffect(() => {
-    reload();
-  }, [token]);
+    if (selectedWorkoutDate) reload();
+  }, [token, selectedWorkoutDate]);
 
   async function remove(id: string) {
     const result = await api(`/workouts/${id}`, { method: "DELETE" }, token);
@@ -669,7 +734,7 @@ function WorkoutPanel({ token, onChanged, setMessage }: PanelProps) {
               value={selectedWorkoutDate}
               onChange={(event) => {
                 setSelectedWorkoutDate(event.target.value);
-                setEditing(null);
+                editWorkout(null);
               }}
             />
           </label>
@@ -708,7 +773,7 @@ function WorkoutPanel({ token, onChanged, setMessage }: PanelProps) {
         <SimpleForm
           fields={[
             ["workoutDate", "Workout date", "date", dateInput(editing?.workoutDate) || selectedWorkoutDate],
-            ["category", "Category", "select", editing?.category ?? "strength", options(["strength", "cardio", "mobility"])],
+            ["category", "Category", "select", editing?.category ?? "strength", options(["strength", "cardio", "mobility", "sports"])],
             ["durationMin", "Duration min", "number", String(editing?.durationMin ?? 45)],
             [
               "exerciseId",
@@ -740,7 +805,8 @@ function WorkoutPanel({ token, onChanged, setMessage }: PanelProps) {
                   reps: Number(values.reps),
                   weightKg: Number(values.weightKg),
                   restSec: Number(values.restSec)
-                }
+                },
+                ...extraEntries
               ]
             };
             const result = await api(editing ? `/workouts/${editing.id}` : "/workouts", {
@@ -749,12 +815,31 @@ function WorkoutPanel({ token, onChanged, setMessage }: PanelProps) {
             }, token);
             if (result.error) return setMessage(result.error);
             setMessage(editing ? "Workout updated" : "Workout logged");
-            setEditing(null);
+            editWorkout(null);
             await reload();
             onChanged();
           }}
         />
-        {editing && <button onClick={() => setEditing(null)}>Cancel edit</button>}
+        {extraEntries.map((entry, index) => (
+          <div key={index} className="filter-row">
+            <label>Exercise {index + 2}<select value={entry.exerciseId} onChange={(event) => setExtraEntries((entries) =>
+              entries.map((item, i) => i === index ? {...item, exerciseId: event.target.value} : item))}>
+              {exercises.map((exercise) => <option key={exercise.id} value={exercise.id}>{exercise.name}</option>)}
+            </select></label>
+            {(["sets", "reps", "weightKg", "restSec"] as const).map((key) => (
+              <label key={key}>{({sets: "Sets", reps: "Reps", weightKg: "Weight kg", restSec: "Rest sec"})[key]}
+                <input type="number" min={key === "sets" || key === "reps" ? 1 : 0} value={entry[key]} step={key === "weightKg" ? "any" : "1"}
+                  onChange={(event) => setExtraEntries((entries) => entries.map((item, i) => i === index ? {...item, [key]: Number(event.target.value)} : item))} />
+              </label>
+            ))}
+            <IconAction title={`Remove exercise ${index + 2}`} icon={<Trash2 size={16} />} onClick={() => setExtraEntries((entries) => entries.filter((_, i) => i !== index))} />
+          </div>
+        ))}
+        <div className="action-row">
+          <button type="button" disabled={exercises.length === 0 || extraEntries.length >= 49} onClick={() => setExtraEntries((entries) => [...entries,
+            {exerciseId: exercises[0].id, sets: 3, reps: 10, weightKg: 0, restSec: 60}])}>Add exercise</button>
+          {editing && <button onClick={() => editWorkout(null)}>Cancel edit</button>}
+        </div>
       </Panel>
       <Panel title={`Workout History - ${selectedWorkoutDate}`}>
         <DataTable
@@ -766,7 +851,7 @@ function WorkoutPanel({ token, onChanged, setMessage }: PanelProps) {
             `${session.durationMin} min`,
             session.entries.map(formatWorkoutEntry).join(", "),
             <div className="action-row" key={session.id}>
-              <button onClick={() => setEditing(session)}>Edit</button>
+              <button onClick={() => editWorkout(session)}>Edit</button>
               <IconAction title="Delete workout" onClick={() => remove(session.id)} icon={<Trash2 size={16} />} />
             </div>
           ])}
@@ -795,6 +880,10 @@ function NutritionPanel({ token, onChanged, setMessage }: PanelProps) {
   const [editing, setEditing] = useState<MealLog | null>(null);
   const [foodSearch, setFoodSearch] = useState("");
   const [selectedMealDate, setSelectedMealDate] = useState(today());
+  const [templates, setTemplates] = useState<MealTemplate[]>([]);
+  const [templateBusy, setTemplateBusy] = useState(false);
+  const [templateSelection, setTemplateSelection] = useState<string[]>([]);
+  const [templateName, setTemplateName] = useState("");
 
   const filteredFoods = useMemo(() => {
     const keyword = foodSearch.trim().toLowerCase();
@@ -830,22 +919,39 @@ function NutritionPanel({ token, onChanged, setMessage }: PanelProps) {
   );
 
   async function reload() {
-    const [foodResult, mealResult] = await Promise.all([
+    const [foodResult, mealResult, templateResult] = await Promise.all([
       api<FoodItem[]>("/nutrition/foods", {}, token),
-      api<MealLog[]>("/nutrition/meals", {}, token)
+      api<MealLog[]>(`/nutrition/meals?from=${selectedMealDate}&to=${selectedMealDate}`, {}, token),
+      api<MealTemplate[]>("/nutrition/templates", {}, token)
     ]);
     if (foodResult.data) setFoods(foodResult.data);
     if (mealResult.data) setMeals(mealResult.data);
+    if (templateResult.data) setTemplates(templateResult.data);
   }
 
   useEffect(() => {
-    reload();
-  }, [token]);
+    if (selectedMealDate) reload();
+  }, [token, selectedMealDate]);
 
   async function remove(id: string) {
     const result = await api(`/nutrition/meals/${id}`, { method: "DELETE" }, token);
     if (result.error) return setMessage(result.error);
     setMessage("Meal deleted");
+    setTemplateSelection((items) => items.filter((item) => item !== id));
+    await reload();
+    onChanged();
+  }
+
+  async function templateAction(path: string, method: string, message: string, payload?: object) {
+    setTemplateBusy(true);
+    const result = await api(`/nutrition/templates${path}`, { method, body: payload ? JSON.stringify(payload) : undefined }, token);
+    setTemplateBusy(false);
+    if (result.error) return setMessage(result.error);
+    setMessage(message);
+    if (path === "") {
+      setTemplateName("");
+      setTemplateSelection([]);
+    }
     await reload();
     onChanged();
   }
@@ -862,6 +968,7 @@ function NutritionPanel({ token, onChanged, setMessage }: PanelProps) {
               onChange={(event) => {
                 setSelectedMealDate(event.target.value);
                 setEditing(null);
+                setTemplateSelection([]);
               }}
             />
           </label>
@@ -936,9 +1043,11 @@ function NutritionPanel({ token, onChanged, setMessage }: PanelProps) {
       </Panel>
       <Panel title={`Meal History - ${selectedMealDate}`}>
         <DataTable
-          headers={["Time", "Meal", "Food", "Calories", "Protein", "Actions"]}
+          headers={["Select", "Time", "Meal", "Food", "Calories", "Protein", "Actions"]}
           empty="No meals for selected date"
           rows={mealsForSelectedDate.map((meal) => [
+            <input key={meal.id} type="checkbox" aria-label={`Select ${meal.foodItem?.name ?? "meal"} at ${formatDateTime(meal.mealTime)}`} checked={templateSelection.includes(meal.id)}
+              onChange={(event) => setTemplateSelection((items) => event.target.checked ? [...items, meal.id] : items.filter((id) => id !== meal.id))} />,
             formatDateTime(meal.mealTime),
             readable(meal.mealType),
             meal.foodItem?.name ?? "Food",
@@ -950,6 +1059,22 @@ function NutritionPanel({ token, onChanged, setMessage }: PanelProps) {
             </div>
           ])}
         />
+      </Panel>
+      <Panel title="Meal Templates">
+        <form className="filter-row" onSubmit={(event) => {
+          event.preventDefault();
+          void templateAction("", "POST", "Template saved", {name: templateName, mealIds: templateSelection});
+        }}>
+          <label>Template name<input value={templateName} maxLength={100} required onChange={(event) => setTemplateName(event.target.value)} /></label>
+          <button className="primary" disabled={templateBusy || templateSelection.length === 0 || templateSelection.length > 20}>Save selected meals</button>
+        </form>
+        <DataTable headers={["Template", "Items", "Actions"]} empty="No saved templates" rows={templates.map((item) => [
+          item.name, item.items.length,
+          <div className="action-row" key={item.id}>
+            <button disabled={templateBusy || !selectedMealDate} onClick={() => templateAction(`/${item.id}/log`, "POST", "Template added to journal", {mealTime: new Date(localDateTimeForDate(selectedMealDate)).toISOString()})}>Log for selected date</button>
+            <IconAction title="Delete template" icon={<Trash2 size={16} />} onClick={() => { if (!templateBusy) void templateAction(`/${item.id}`, "DELETE", "Template deleted"); }} />
+          </div>
+        ])} />
       </Panel>
       <Panel title="Used Food Reference">
         <DataTable
@@ -1079,7 +1204,10 @@ function GoalPanel({ token, onChanged, setMessage }: PanelProps) {
         <SimpleForm
           fields={[
             ["goalType", "Goal type", "select", editing?.goalType ?? "workout_frequency", options(["workout_frequency", "body_weight", "nutrition", "strength"])],
-            ["targetMetric", "Target metric", "text", editing?.targetMetric ?? "sessions_per_week"],
+            ["targetMetric", "Target metric", "select", editing?.targetMetric ?? "sessions_per_week", options(Array.from(new Set([
+              "sessions_per_week", "calories_per_day", "protein_g_per_day", "carbs_g_per_day", "fat_g_per_day", "weight_kg",
+              ...(editing?.targetMetric ? [editing.targetMetric] : [])
+            ])))],
             ["targetValue", "Target value", "number", String(editing?.targetValue ?? 3)],
             ["deadline", "Deadline", "date", dateInput(editing?.deadline) || nextMonth()],
             ["priority", "Priority", "select", editing?.priority ?? "high", options(["low", "medium", "high"])],
@@ -1170,6 +1298,8 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
   const [reports, setReports] = useState<ProgressReport[]>([]);
   const [range, setRange] = useState({ periodType: "weekly", startDate: today(), endDate: today() });
   const [generating, setGenerating] = useState(false);
+  const [aiAvailable, setAiAvailable] = useState(false);
+  const [includeAi, setIncludeAi] = useState(false);
   const [schedule, setSchedule] = useState<{ weekly: boolean; monthly: boolean } | null>(null);
   const [savingSchedule, setSavingSchedule] = useState(false);
 
@@ -1180,6 +1310,9 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
 
   useEffect(() => {
     reload();
+    api<{aiCommentary: boolean}>("/reports/options", {}, token).then((result) => {
+      setAiAvailable(result.data?.aiCommentary === true);
+    });
     api<{ weekly: boolean; monthly: boolean }>("/reports/schedule", {}, token).then((result) => {
       if (result.data) setSchedule(result.data);
       if (result.error) setMessage(result.error);
@@ -1206,7 +1339,7 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
         : { periodType: range.periodType };
     const result = await api<{ report: ProgressReport; metrics: DashboardSummary }>(
       "/reports/generate",
-      { method: "POST", body: JSON.stringify(payload) },
+      { method: "POST", body: JSON.stringify({ ...payload, includeAi: aiAvailable && includeAi }) },
       token
     );
     setGenerating(false);
@@ -1267,6 +1400,7 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
               </label>
             </>
           )}
+          {aiAvailable && <label className="inline-checkbox"><input type="checkbox" checked={includeAi} onChange={(event) => setIncludeAi(event.target.checked)} /> Include AI commentary</label>}
           <button className="primary" onClick={generate} disabled={generating}>{generating ? "Generating…" : "Generate report"}</button>
         </div>
       </Panel>
@@ -1567,6 +1701,7 @@ function SimpleForm({
           ) : (
             <input
               type={type}
+              step={type === "number" ? "any" : undefined}
               value={values[key] ?? ""}
               onChange={(event) => setValues({ ...values, [key]: event.target.value })}
               required={!["notes", "note", "comment"].includes(key)}

@@ -32,14 +32,29 @@ func (r Repository) Meals(ctx context.Context, userID string, start, end time.Ti
 	return meals, err
 }
 
-func (r Repository) WorkoutComparison(ctx context.Context, userID string, start, end time.Time) (*PeriodComparison, error) {
-	comparison := &PeriodComparison{StartDate: start, EndDate: end}
+func (r Repository) ComparePeriod(ctx context.Context, userID string, start, end time.Time) (*PeriodComparison, error) {
+	comparison := &PeriodComparison{}
 	err := r.db.WithContext(ctx).Table("workout_sessions AS sessions").
 		Select("COUNT(DISTINCT sessions.id) AS workout_sessions, COALESCE(SUM(entries.sets * entries.reps * entries.weight_kg), 0) AS training_volume").
 		Joins("LEFT JOIN workout_entries AS entries ON entries.session_id = sessions.id").
 		Where("sessions.user_id = ? AND sessions.workout_date >= ? AND sessions.workout_date <= ?", userID, start, end).
 		Scan(comparison).Error
+	if err != nil {
+		return nil, err
+	}
+	err = r.db.WithContext(ctx).Model(&models.MealLog{}).
+		Select("COALESCE(SUM(total_calories), 0) AS calories_in, COUNT(DISTINCT DATE(meal_time)) AS meal_log_days").
+		Where("user_id = ? AND meal_time >= ? AND meal_time <= ?", userID, start, end).Scan(comparison).Error
+	comparison.StartDate, comparison.EndDate = start, end
 	return comparison, err
+}
+
+func (r Repository) WeightRange(ctx context.Context, userID string, start, end time.Time) ([]models.BodyRecord, error) {
+	var records []models.BodyRecord
+	err := r.db.WithContext(ctx).Select("record_date", "weight_kg").
+		Where("user_id = ? AND record_date >= ? AND record_date <= ?", userID, start, end).
+		Order("record_date ASC, created_at ASC, id ASC").Find(&records).Error
+	return records, err
 }
 
 func (r Repository) Profile(ctx context.Context, userID string) (models.UserProfile, error) {

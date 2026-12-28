@@ -49,6 +49,7 @@ func Migrate(db *gorm.DB) error {
 		&models.WorkoutEntry{},
 		&models.FoodItem{},
 		&models.MealLog{},
+		&models.MealTemplate{},
 		&models.BodyRecord{},
 		&models.Goal{},
 		&models.GoalMilestone{},

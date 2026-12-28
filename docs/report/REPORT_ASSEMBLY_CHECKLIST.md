@@ -73,7 +73,8 @@
 - Abstract remains below 300 words.
 - The mock AI provider is clearly distinguished from the optional real
   provider.
-- HTML report output is not described as PDF.
+- Describe both PDF and HTML downloads, scheduled reports and optional AI commentary accurately.
+- Use the results collected with [FYP implementation and acceptance](FYP_COMPLETION_AND_ACCEPTANCE.md) to update the evaluation chapter and viva.
 - The system is described as general-wellness decision support, not a
   clinical or medical system.
 - Planned usability, performance, security, and real-AI evaluation are not

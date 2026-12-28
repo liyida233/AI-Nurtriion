@@ -2,6 +2,7 @@ package goal
 
 import (
 	"errors"
+	"math"
 	"time"
 )
 
@@ -13,8 +14,11 @@ func FeasibilityWarning(goalType, metric string, target float64, deadline time.T
 	if goalType == "weight_loss" && metric == "weight_kg" && target > 1.5*(days/7) {
 		return errors.New("weight loss target appears too aggressive; use a safer weekly target")
 	}
-	if goalType == "workout_frequency" && target > 7 {
+	if (goalType == "workout_frequency" || metric == "sessions_per_week") && target > 7 {
 		return errors.New("workout frequency target should not exceed 7 sessions per week")
+	}
+	if metric == "sessions_per_week" && math.Trunc(target) != target {
+		return errors.New("workout frequency target should be a whole number")
 	}
 	return nil
 }

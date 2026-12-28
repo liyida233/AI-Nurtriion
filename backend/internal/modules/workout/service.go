@@ -65,8 +65,8 @@ func (s Service) DeleteExercise(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s Service) ListSessions(ctx context.Context, userID string) ([]models.WorkoutSession, error) {
-	return s.repo.ListSessions(ctx, userID)
+func (s Service) ListSessions(ctx context.Context, userID string, from, until time.Time) ([]models.WorkoutSession, error) {
+	return s.repo.ListSessions(ctx, userID, from, until)
 }
 
 func (s Service) GetSession(ctx context.Context, userID, id string) (models.WorkoutSession, error) {

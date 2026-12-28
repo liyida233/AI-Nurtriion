@@ -2,12 +2,14 @@ package report
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
 	"ai-nutrition/backend/internal/models"
 	"ai-nutrition/backend/internal/modules/analytics"
+	"ai-nutrition/backend/internal/modules/recommendation"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -18,8 +20,14 @@ type GeneratedReport struct {
 }
 
 type Service struct {
-	db   *gorm.DB
-	repo Repository
+	db       *gorm.DB
+	repo     Repository
+	provider recommendation.Provider
+}
+
+func (s Service) WithProvider(provider recommendation.Provider) Service {
+	s.provider = provider
+	return s
 }
 
 func NewService(db *gorm.DB) Service {
@@ -39,10 +47,10 @@ func (s Service) Generate(ctx context.Context, userID string, req GenerateReques
 	if err != nil {
 		return GeneratedReport{}, err
 	}
-	return s.generate(ctx, userID, uuid.NewString(), period, start, end)
+	return s.generate(ctx, userID, uuid.NewString(), period, start, end, req.IncludeAI)
 }
 
-func (s Service) generate(ctx context.Context, userID, id, period string, start, end time.Time) (GeneratedReport, error) {
+func (s Service) generate(ctx context.Context, userID, id, period string, start, end time.Time, includeAI bool) (GeneratedReport, error) {
 	summary, err := analytics.NewService(s.db, nil).BuildSummary(ctx, userID, period, start, end, false)
 	if err != nil {
 		return GeneratedReport{}, err
@@ -54,6 +62,19 @@ func (s Service) generate(ctx context.Context, userID, id, period string, start,
 		GeneratedAt: time.Now(),
 		Summary:     BuildNarrativeSummary(summary),
 		FileURL:     "/api/reports/" + id + "/download",
+	}
+	if includeAI {
+		if s.provider != nil {
+			insight, err := s.provider.Generate(ctx, "report", summary, "")
+			if err == nil && recommendation.IsSafeGeneralWellness(insight) {
+				report.Summary += "\n\nAI commentary\n" + insight
+			} else {
+				slog.Warn("optional report commentary unavailable", "period", period)
+				report.Summary += "\n\nAI commentary unavailable. The report shows the calculated metrics."
+			}
+		} else {
+			report.Summary += "\n\nAI commentary unavailable. The report shows the calculated metrics."
+		}
 	}
 	report.HTML = BuildHTML(id, summary, report.Summary)
 	if err := s.repo.Save(ctx, &report); err != nil {

@@ -36,6 +36,11 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 	days := calendarDays(start, end)
 
 	summary := DashboardSummary{Period: period, GeneratedAt: time.Now(), StartDate: start, EndDate: end, Days: days}
+	daily := make(map[string]*DailyTrend, int(days))
+	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
+		date := day.Format("2006-01-02")
+		daily[date] = &DailyTrend{Date: date}
+	}
 
 	sessions, err := s.repo.WorkoutSessions(ctx, userID, start, end)
 	if err != nil {
@@ -43,8 +48,16 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 	}
 	summary.WorkoutSessions = int64(len(sessions))
 	for _, session := range sessions {
+		day := daily[session.WorkoutDate.Format("2006-01-02")]
+		if day != nil {
+			day.WorkoutSessions++
+		}
 		for _, entry := range session.Entries {
-			summary.TrainingVolume += float64(entry.Sets*entry.Reps) * entry.WeightKg
+			volume := float64(entry.Sets*entry.Reps) * entry.WeightKg
+			summary.TrainingVolume += volume
+			if day != nil {
+				day.TrainingVolume += volume
+			}
 		}
 	}
 	expectedSessions := math.Max(1, days/7*4)
@@ -54,7 +67,10 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 	summary.MuscleGroupWarnings = MuscleGroupWarnings(summary.MuscleGroupDistribution)
 	if period == "weekly" || period == "monthly" {
 		previousStart := start.AddDate(0, 0, -int(days))
-		summary.PreviousPeriod, err = s.repo.WorkoutComparison(ctx, userID, previousStart, start.Add(-time.Nanosecond))
+		if period == "monthly" && start.Day() == 1 && end.Add(time.Nanosecond).Day() == 1 && end.Month() == start.Month() {
+			previousStart = start.AddDate(0, -1, 0)
+		}
+		summary.PreviousPeriod, err = s.repo.ComparePeriod(ctx, userID, previousStart, start.Add(-time.Nanosecond))
 		if err != nil {
 			return summary, err
 		}
@@ -67,7 +83,14 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 	summary.MealCount = int64(len(meals))
 	mealLogDays := map[string]bool{}
 	for _, meal := range meals {
-		mealLogDays[meal.MealTime.Format("2006-01-02")] = true
+		date := meal.MealTime.In(start.Location()).Format("2006-01-02")
+		mealLogDays[date] = true
+		if day := daily[date]; day != nil {
+			if day.Calories == nil {
+				day.Calories = number(0)
+			}
+			*day.Calories += meal.TotalCalories
+		}
 		summary.CaloriesIn += meal.TotalCalories
 		summary.Protein += meal.TotalProtein
 		summary.Carbohydrates += meal.TotalCarbs
@@ -81,6 +104,14 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 		return summary, err
 	}
 	applyCalorieEstimate(&summary, profile)
+	if profile.Age >= 19 && profile.Age <= 59 {
+		for _, session := range sessions {
+			if kcal, ok := workoutEnergy(session.Category, session.DurationMin, profile.WeightKg); ok {
+				summary.EstimatedWorkoutKcal += kcal
+				summary.EstimatedWorkoutCount++
+			}
+		}
+	}
 
 	bodyRecords, err := s.repo.BodyRecords(ctx, userID, end)
 	if err != nil {
@@ -92,6 +123,25 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 		summary.WeightMovingAverage7DayKg = MovingAverageWeight(bodyRecords, 7)
 		summary.WeightTrend = ClassifyWeightTrend(bodyRecords)
 	}
+	rangeWeights, err := s.repo.WeightRange(ctx, userID, start, end)
+	if err != nil {
+		return summary, err
+	}
+	for _, record := range rangeWeights {
+		if day := daily[record.RecordDate.Format("2006-01-02")]; day != nil {
+			day.WeightKg = number(record.WeightKg)
+		}
+	}
+	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
+		summary.DailyTrend = append(summary.DailyTrend, *daily[day.Format("2006-01-02")])
+	}
+	var recent []models.BodyRecord
+	for _, record := range bodyRecords {
+		if !record.RecordDate.Before(startOfDay(end).AddDate(0, 0, -13)) {
+			recent = append(recent, record)
+		}
+	}
+	summary.WeightOutlook, summary.WeightLogWarning = weightOutlook(recent, summary)
 
 	activeGoals, err := s.repo.ActiveGoalCount(ctx, userID)
 	if err != nil {
@@ -102,6 +152,13 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 	goals, err := s.repo.Goals(ctx, userID)
 	if err != nil {
 		return summary, err
+	}
+	sortGoalsForComparison(goals)
+	summary.GoalProgress = compareGoals(summary, goals)
+	for _, progress := range summary.GoalProgress {
+		if progress.Metric == "sessions_per_week" {
+			summary.WorkoutConsistency = Clamp(*progress.Actual/progress.Target*100, 0, 100)
+		}
 	}
 	for _, goal := range goals {
 		if goal.Status != "active" && goal.Status != "completed" {
@@ -167,6 +224,9 @@ func ResolveRange(period, startDate, endDate string) (time.Time, time.Time, stri
 		}
 		if customEnd.Before(start) {
 			return time.Time{}, time.Time{}, "", errors.New("endDate must be after startDate")
+		}
+		if calendarDays(start, customEnd) > 366 {
+			return time.Time{}, time.Time{}, "", errors.New("custom period cannot exceed 366 days")
 		}
 		return startOfDay(start), endOfDay(customEnd), "custom", nil
 	default:

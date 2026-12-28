@@ -462,6 +462,28 @@ td {
   width: auto;
 }
 
+.filter-row .inline-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-checkbox input, td input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+}
+
+.trend-chart {
+  display: block;
+  width: 100%;
+  max-height: 230px;
+}
+
+.trend-chart text {
+  fill: #46596d;
+  font: 12px system-ui, sans-serif;
+}
+
 @media (max-width: 760px) {
   .app-shell {
     grid-template-columns: 1fr;

@@ -53,7 +53,7 @@ func (s Service) Get(ctx context.Context, userID, id string) (models.AIRecommend
 }
 
 func (s Service) Generate(ctx context.Context, userID string, req GenerateRequest) (models.AIRecommendation, error) {
-	if err := s.checkRateLimit(ctx, userID); err != nil {
+	if err := s.CheckRateLimit(ctx, userID); err != nil {
 		return models.AIRecommendation{}, err
 	}
 	summary, err := analytics.BuildSummary(ctx, s.db, userID, "weekly")
@@ -102,7 +102,7 @@ func (s Service) Generate(ctx context.Context, userID string, req GenerateReques
 	return recommendation, s.repo.Save(ctx, &recommendation)
 }
 
-func (s Service) checkRateLimit(ctx context.Context, userID string) error {
+func (s Service) CheckRateLimit(ctx context.Context, userID string) error {
 	if s.redis == nil || s.cfg.AIRateLimitPerHour <= 0 {
 		return nil
 	}

@@ -38,6 +38,12 @@ type DashboardSummary struct {
 	TotalMilestones           int64             `json:"totalMilestones"`
 	GoalAdherence             float64           `json:"goalAdherence"`
 	PreviousPeriod            *PeriodComparison `json:"previousPeriod,omitempty"`
+	EstimatedWorkoutKcal      float64           `json:"estimatedWorkoutKcal"`
+	EstimatedWorkoutCount     int               `json:"estimatedWorkoutCount"`
+	GoalProgress              []GoalProgress    `json:"goalProgress"`
+	DailyTrend                []DailyTrend      `json:"dailyTrend"`
+	WeightOutlook             string            `json:"weightOutlook"`
+	WeightLogWarning          bool              `json:"weightLogWarning"`
 }
 
 type PeriodComparison struct {
@@ -45,4 +51,21 @@ type PeriodComparison struct {
 	EndDate         time.Time `json:"endDate"`
 	WorkoutSessions int64     `json:"workoutSessions"`
 	TrainingVolume  float64   `json:"trainingVolume"`
+	CaloriesIn      float64   `json:"caloriesIn"`
+	MealLogDays     int       `json:"mealLogDays"`
+}
+
+type GoalProgress struct {
+	Metric string   `json:"metric"`
+	Target float64  `json:"target"`
+	Actual *float64 `json:"actual"`
+	Status string   `json:"status"`
+}
+
+type DailyTrend struct {
+	Date            string   `json:"date"`
+	WorkoutSessions int      `json:"workoutSessions"`
+	TrainingVolume  float64  `json:"trainingVolume"`
+	Calories        *float64 `json:"calories"`
+	WeightKg        *float64 `json:"weightKg"`
 }

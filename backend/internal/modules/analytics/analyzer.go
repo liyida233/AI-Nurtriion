@@ -103,6 +103,9 @@ func NutritionGaps(summary DashboardSummary) []string {
 		return []string{"no_recent_meal_logs"}
 	}
 	gaps := []string{}
+	if float64(summary.MealLogDays) < summary.Days {
+		gaps = append(gaps, "incomplete_meal_logging")
+	}
 	if summary.Protein < proteinTarget(summary) {
 		gaps = append(gaps, "low_protein_intake")
 	}

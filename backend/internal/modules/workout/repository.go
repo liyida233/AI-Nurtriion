@@ -2,6 +2,7 @@ package workout
 
 import (
 	"context"
+	"time"
 
 	"ai-nutrition/backend/internal/models"
 	"gorm.io/gorm"
@@ -37,14 +38,18 @@ func (r Repository) DeleteExercise(ctx context.Context, id string) (int64, error
 	return result.RowsAffected, result.Error
 }
 
-func (r Repository) ListSessions(ctx context.Context, userID string) ([]models.WorkoutSession, error) {
+func (r Repository) ListSessions(ctx context.Context, userID string, from, until time.Time) ([]models.WorkoutSession, error) {
 	var sessions []models.WorkoutSession
-	err := r.db.WithContext(ctx).
+	query := r.db.WithContext(ctx).
 		Preload("Entries.Exercise").
 		Where("user_id = ?", userID).
-		Order("workout_date desc").
-		Limit(100).
-		Find(&sessions).Error
+		Order("workout_date DESC, created_at DESC, id DESC")
+	if from.IsZero() {
+		query = query.Limit(100)
+	} else {
+		query = query.Where("workout_date >= ? AND workout_date < ?", from, until)
+	}
+	err := query.Find(&sessions).Error
 	return sessions, err
 }
 

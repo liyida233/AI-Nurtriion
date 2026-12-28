@@ -92,6 +92,20 @@ type MealLog struct {
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
+type MealTemplate struct {
+	ID        string             `gorm:"type:char(36);primaryKey" json:"id"`
+	UserID    string             `gorm:"type:char(36);index;not null" json:"-"`
+	Name      string             `gorm:"size:100;not null" json:"name"`
+	Items     []MealTemplateItem `gorm:"serializer:json;type:json;not null" json:"items"`
+	CreatedAt time.Time          `json:"createdAt"`
+}
+
+type MealTemplateItem struct {
+	FoodItemID string  `json:"foodItemId"`
+	MealType   string  `json:"mealType"`
+	Quantity   float64 `json:"quantity"`
+}
+
 type BodyRecord struct {
 	ID         string    `gorm:"type:char(36);primaryKey" json:"id"`
 	UserID     string    `gorm:"type:char(36);index;not null" json:"userId"`

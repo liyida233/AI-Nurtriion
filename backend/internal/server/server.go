@@ -57,7 +57,7 @@ func New(cfg config.Config, db *gorm.DB, redisClient *redis.Client) *gin.Engine 
 	goal.RegisterRoutes(protected.Group("/goals"), db, redisClient)
 	analytics.RegisterRoutes(protected.Group("/dashboard"), db, redisClient)
 	recommendation.RegisterRoutes(protected.Group("/recommendations"), cfg, db, redisClient)
-	report.RegisterRoutes(protected.Group("/reports"), db, redisClient)
+	report.RegisterRoutes(protected.Group("/reports"), db, cfg, redisClient)
 
 	adminRoutes := protected.Group("/admin")
 	adminRoutes.Use(middleware.AdminRequired(db))
