@@ -3,6 +3,7 @@ package analytics
 import (
 	"math"
 	"sort"
+	"time"
 
 	"ai-nutrition/backend/internal/models"
 )
@@ -47,6 +48,21 @@ func ClassifyWeightTrend(records []models.BodyRecord) string {
 	return "decreasing"
 }
 
+func recentWeightDirection(records []models.BodyRecord, end time.Time) string {
+	start := startOfDay(end).AddDate(0, 0, -13)
+	var recent []models.BodyRecord
+	for _, record := range records {
+		if !record.RecordDate.Before(start) && !record.RecordDate.After(end) &&
+			(len(recent) == 0 || !startOfDay(record.RecordDate).Equal(startOfDay(recent[len(recent)-1].RecordDate))) {
+			recent = append(recent, record)
+		}
+	}
+	if len(recent) < 3 {
+		return "insufficient_data"
+	}
+	return ClassifyWeightTrend(recent)
+}
+
 func MovingAverageWeight(records []models.BodyRecord, days int) float64 {
 	if len(records) == 0 {
 		return 0
@@ -83,12 +99,12 @@ func MacroRatios(protein, carbohydrates, fat float64) (float64, float64, float64
 }
 
 func NutritionGaps(summary DashboardSummary) []string {
+	if summary.MealCount == 0 {
+		return []string{"no_recent_meal_logs"}
+	}
 	gaps := []string{}
 	if summary.Protein < proteinTarget(summary) {
 		gaps = append(gaps, "low_protein_intake")
-	}
-	if summary.CaloriesIn == 0 {
-		gaps = append(gaps, "no_recent_meal_logs")
 	}
 	if summary.FatRatio > 40 {
 		gaps = append(gaps, "high_fat_ratio")
@@ -97,6 +113,20 @@ func NutritionGaps(summary DashboardSummary) []string {
 		gaps = append(gaps, "low_carbohydrate_ratio")
 	}
 	return gaps
+}
+
+func applyCalorieEstimate(summary *DashboardSummary, profile models.UserProfile) {
+	summary.EstimatedBMR = EstimateBMR(profile)
+	summary.EstimatedTDEE = summary.EstimatedBMR * ActivityFactor(profile.ActivityLevel)
+	switch {
+	case summary.EstimatedTDEE <= 0:
+		summary.CalorieStatus = "profile_required"
+	case float64(summary.MealLogDays) < summary.Days:
+		summary.CalorieStatus = "insufficient_meal_coverage"
+	default:
+		summary.CalorieBalance = summary.CaloriesIn - summary.EstimatedTDEE*summary.Days
+		summary.CalorieStatus = ClassifyCalorieBalance(summary.CalorieBalance / summary.Days)
+	}
 }
 
 func MuscleGroupDistribution(sessions []models.WorkoutSession) map[string]int {
@@ -155,8 +185,8 @@ func ProgressiveOverloadStatus(sessions []models.WorkoutSession) string {
 	if mid == 0 {
 		return "insufficient_data"
 	}
-	earlyVolume := totalVolume(sessions[:mid])
-	recentVolume := totalVolume(sessions[mid:])
+	earlyVolume := totalVolume(sessions[:mid]) / float64(mid)
+	recentVolume := totalVolume(sessions[mid:]) / float64(len(sessions)-mid)
 	if earlyVolume == 0 && recentVolume > 0 {
 		return "improving"
 	}

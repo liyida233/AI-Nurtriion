@@ -107,16 +107,23 @@ func userID(ctx *gin.Context) (string, bool) {
 func respond(ctx *gin.Context, data any, err error) {
 	if err != nil {
 		status := http.StatusInternalServerError
-		message := err.Error()
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		message := "could not complete recommendation request"
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
 			status = http.StatusNotFound
 			message = "resource not found"
-		}
-		if message == "recommendation did not pass safety validation" {
+		case errors.Is(err, errInvalidOutput):
 			status = http.StatusUnprocessableEntity
-		}
-		if message == "AI recommendation rate limit exceeded" {
+			message = "The recommendation could not be validated. Please try again."
+		case errors.Is(err, errRateLimited):
 			status = http.StatusTooManyRequests
+			message = errRateLimited.Error()
+		case errors.Is(err, errProviderTimeout):
+			status = http.StatusGatewayTimeout
+			message = "The recommendation provider timed out. Please try again."
+		case errors.Is(err, errProviderUnavailable):
+			status = http.StatusServiceUnavailable
+			message = "The recommendation provider is unavailable. Please try again later."
 		}
 		httpctx.Error(ctx, status, message)
 		return

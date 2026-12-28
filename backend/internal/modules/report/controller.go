@@ -1,10 +1,14 @@
 package report
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 
 	"ai-nutrition/backend/internal/httpctx"
+	"ai-nutrition/backend/internal/models"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -18,9 +22,36 @@ func RegisterRoutes(router *gin.RouterGroup, db *gorm.DB, _ *redis.Client) {
 	controller := Controller{service: NewService(db)}
 	router.GET("", controller.List)
 	router.POST("/generate", controller.Generate)
+	router.GET("/schedule", controller.Schedule)
+	router.PUT("/schedule", controller.SaveSchedule)
 	router.GET("/:id/download", controller.Download)
 	router.GET("/:id", controller.Get)
 	router.DELETE("/:id", controller.Delete)
+}
+
+func (c Controller) Schedule(ctx *gin.Context) {
+	userID, ok := userID(ctx)
+	if !ok {
+		return
+	}
+	schedule, err := c.service.repo.Schedule(ctx.Request.Context(), userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = nil
+	}
+	respond(ctx, schedule, err)
+}
+
+func (c Controller) SaveSchedule(ctx *gin.Context) {
+	userID, ok := userID(ctx)
+	if !ok {
+		return
+	}
+	var request models.ReportSchedule
+	if !bind(ctx, &request) {
+		return
+	}
+	request.UserID = userID
+	respond(ctx, request, c.service.repo.SaveSchedule(ctx.Request.Context(), request))
 }
 
 func (c Controller) List(ctx *gin.Context) {
@@ -68,12 +99,41 @@ func (c Controller) Download(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	path, err := c.service.ReportFilePath(ctx.Request.Context(), userID, ctx.Param("id"))
+	id := ctx.Param("id")
+	format := ctx.Query("format")
+	if format != "" && format != "html" && format != "pdf" {
+		httpctx.Error(ctx, http.StatusBadRequest, "format must be html or pdf")
+		return
+	}
+	report, err := c.service.Get(ctx.Request.Context(), userID, id)
 	if err != nil {
 		respond(ctx, nil, err)
 		return
 	}
-	ctx.FileAttachment(path, "progress-report-"+ctx.Param("id")+".html")
+	if format == "pdf" {
+		var content bytes.Buffer
+		if err := WritePDF(&content, report.Summary); err != nil {
+			respond(ctx, nil, err)
+			return
+		}
+		ctx.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "progress-report-"+report.ID+".pdf"))
+		ctx.Data(http.StatusOK, "application/pdf", content.Bytes())
+		return
+	}
+	if report.HTML != "" {
+		ctx.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "progress-report-"+report.ID+".html"))
+		ctx.Data(http.StatusOK, "text/html; charset=utf-8", []byte(report.HTML))
+		return
+	}
+	path := reportHTMLPath(report.ID)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = gorm.ErrRecordNotFound
+		}
+		respond(ctx, nil, err)
+		return
+	}
+	ctx.FileAttachment(path, "progress-report-"+id+".html")
 }
 
 func bind(ctx *gin.Context, req any) bool {
@@ -106,6 +166,9 @@ func respond(ctx *gin.Context, data any, err error) {
 			message == "endDate is required for custom period" ||
 			message == "endDate must be after startDate" {
 			status = http.StatusBadRequest
+		}
+		if status == http.StatusInternalServerError {
+			message = "could not complete report request"
 		}
 		httpctx.Error(ctx, status, message)
 		return

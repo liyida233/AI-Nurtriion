@@ -170,6 +170,14 @@ type ProgressReport struct {
 	GeneratedAt time.Time `json:"generatedAt"`
 	Summary     string    `gorm:"type:text" json:"summary"`
 	FileURL     string    `gorm:"size:255" json:"fileUrl"`
+	HTML        string    `gorm:"type:mediumtext" json:"-"`
+	Archived    bool      `gorm:"not null;default:false" json:"-"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+type ReportSchedule struct {
+	UserID  string `gorm:"type:char(36);primaryKey" json:"-"`
+	Weekly  bool   `json:"weekly"`
+	Monthly bool   `json:"monthly"`
 }

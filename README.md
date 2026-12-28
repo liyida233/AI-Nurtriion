@@ -8,7 +8,7 @@ Full-stack FYP project for an AI-assisted fitness and nutrition decision-support
 - Backend: Go, Gin, GORM
 - Database: MySQL
 - Cache: Redis
-- AI: mock provider first, designed for later LLM/API integration
+- Recommendations: rule-based by default, with an optional OpenAI-compatible provider
 
 ## Project Structure
 
@@ -64,15 +64,16 @@ Frontend: `http://localhost:5173`
 - Persistable analytics snapshots
 - Analytics indicators for progressive overload, muscle-group balance, macro ratios, nutrition gaps, meal quality, calorie status, and 7-day weight moving average
 - Mock AI recommendation flow with structured prompt context, safety validation, and feedback CRUD
-- Optional OpenAI-compatible AI provider skeleton
-- Weekly/monthly progress report generation, detail, listing, and deletion
-- HTML report export and download endpoint
+- OpenAI-compatible recommendations with output validation and provider failure handling
+- Saved suitability feedback adjusts the next recommendation of the same type
+- Daily, weekly, monthly, and custom progress reports with HTML and PDF download
+- Optional automatic reports for the last completed calendar week and month
 - Admin role guard for reference data and user role management
 - AI recommendation rate limiting with Redis
 
 ## AI Provider
 
-The default provider is `mock`, which keeps local development stable and free. To enable an OpenAI-compatible API later, set:
+The default provider is `mock`. To enable an OpenAI-compatible API, set these environment variables for the backend process:
 
 ```text
 AI_PROVIDER=openai_compatible
@@ -81,6 +82,15 @@ AI_BASE_URL=https://api.openai.com/v1
 AI_MODEL=gpt-4o-mini
 AI_RATE_LIMIT_PER_HOUR=10
 ```
+
+Keep the API key out of Git and the frontend. The external provider receives weekly indicators and the previous suitability choice. Free-text feedback stays in the application's database. The built-in validation covers response structure and blocked phrases.
+
+## Reports and Verification
+
+- Enable automatic reports in the Reports screen. The server checks at startup and hourly. It generates up to one report for the latest completed Monday-to-Sunday week and one for the last completed calendar month, using the server's local time. Manual reports still support custom ranges.
+- The dashboard and reports show days with meal logs. An incomplete period has no estimated calorie balance. For complete periods, the label compares the average daily balance against the application's reference band. A day with a meal entry may still be partially logged.
+- Run `go test ./...` in `backend` and `npm.cmd run build` in `frontend`.
+- For the HTTP integration test, point `FYP_TEST_MYSQL_DSN` at a dedicated, empty MySQL database and run `go test -count=1 ./internal/server` in `backend`. The test creates synthetic accounts and data. It uses an in-process Redis test server and exercises log validation, analytics, account isolation, goals, recommendations and report downloads.
 
 ## API Coverage
 
@@ -142,7 +152,9 @@ POST   /api/recommendations/:id/feedback
 GET    /api/reports
 POST   /api/reports/generate
 GET    /api/reports/:id
-GET    /api/reports/:id/download
+GET    /api/reports/:id/download?format=html|pdf
+GET    /api/reports/schedule
+PUT    /api/reports/schedule
 DELETE /api/reports/:id
 
 GET    /api/admin/users

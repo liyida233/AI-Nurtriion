@@ -3,32 +3,73 @@ package report
 import (
 	"fmt"
 	"html"
+	"io"
 	"strings"
 
 	"ai-nutrition/backend/internal/modules/analytics"
+	"github.com/go-pdf/fpdf"
 )
 
 func BuildNarrativeSummary(summary analytics.DashboardSummary) string {
 	lines := []string{
 		fmt.Sprintf("%s progress report", title(summary.Period)),
-		fmt.Sprintf("Workout: %d sessions with %.0f kg total training volume.", summary.WorkoutSessions, summary.TrainingVolume),
-		fmt.Sprintf("Nutrition: %.0f kcal consumed, including %.0f g protein, %.0f g carbs, and %.0f g fat.", summary.CaloriesIn, summary.Protein, summary.Carbohydrates, summary.Fat),
-		fmt.Sprintf("Calorie balance: %.0f kcal against estimated expenditure.", summary.CalorieBalance),
-		fmt.Sprintf("Body progress: latest weight %.1f kg with %s trend.", summary.LatestWeightKg, summary.WeightTrend),
-		fmt.Sprintf("Goals: %d active goals with %.0f%% milestone adherence.", summary.ActiveGoals, summary.GoalAdherence),
+		fmt.Sprintf("Period: %s to %s.", summary.StartDate.Format("2006-01-02"), summary.EndDate.Format("2006-01-02")),
+		fmt.Sprintf("Workout sessions: %d. Total training volume: %.0f kg.", summary.WorkoutSessions, summary.TrainingVolume),
+		fmt.Sprintf("Nutrition: meals logged on %d of %.0f days. Logged totals: %.0f kcal, %.0f g protein, %.0f g carbs, %.0f g fat.", summary.MealLogDays, summary.Days, summary.CaloriesIn, summary.Protein, summary.Carbohydrates, summary.Fat),
+	}
+	switch summary.CalorieStatus {
+	case "deficit", "maintenance", "surplus":
+		lines = append(lines, fmt.Sprintf("Estimated calorie balance: %.0f kcal over the period (%s).", summary.CalorieBalance, summary.CalorieStatus))
+	case "profile_required":
+		lines = append(lines, "Calorie balance: unavailable until profile details are complete.")
+	default:
+		lines = append(lines, "Calorie balance: unavailable because some days have no meal logs.")
+	}
+	if summary.LatestWeightKg > 0 {
+		lines = append(lines, fmt.Sprintf("Body progress: latest recorded weight %.1f kg. Trend: %s.", summary.LatestWeightKg, strings.ReplaceAll(summary.WeightTrend, "_", " ")))
+	} else {
+		lines = append(lines, "Body progress: no weight records available for this report.")
+	}
+	if comparison := summary.PreviousPeriod; comparison != nil {
+		lines = append(lines, fmt.Sprintf("Previous period (%s to %s): %d workout sessions and %.0f kg of recorded training volume.",
+			comparison.StartDate.Format("2006-01-02"), comparison.EndDate.Format("2006-01-02"), comparison.WorkoutSessions, comparison.TrainingVolume))
+	}
+	if summary.TotalMilestones > 0 {
+		lines = append(lines, fmt.Sprintf("Goals: %d active goals. Milestone adherence: %.0f%% (%d of %d).", summary.ActiveGoals, summary.GoalAdherence, summary.CompletedMilestones, summary.TotalMilestones))
+	} else {
+		lines = append(lines, "Goals: no active or completed goal milestones to score.")
 	}
 
-	if summary.WorkoutSessions < 3 {
-		lines = append(lines, "Insight: workout consistency is below the recommended weekly target for this system.")
-	}
-	if summary.Protein < 60*summary.Days {
-		lines = append(lines, "Insight: protein intake appears low for the selected period; future meal suggestions should prioritize protein.")
+	if summary.WorkoutConsistency < 100 {
+		lines = append(lines, "Insight: recorded workout frequency is below the application's reference for this period.")
 	}
 	if summary.ActiveGoals == 0 {
 		lines = append(lines, "Insight: no active goals were found, so progress interpretation is less targeted.")
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+func WritePDF(output io.Writer, narrative string) error {
+	pdf := fpdf.New("P", "mm", "A4", "")
+	pdf.SetTitle("Fitness and Nutrition Progress Report", false)
+	pdf.SetMargins(22, 24, 22)
+	pdf.SetAutoPageBreak(true, 22)
+	pdf.AddPage()
+	pdf.SetTextColor(17, 46, 71)
+	pdf.SetFont("Helvetica", "B", 21)
+	pdf.MultiCell(0, 11, "Fitness and Nutrition Progress Report", "", "L", false)
+	pdf.Ln(5)
+	pdf.SetDrawColor(8, 120, 108)
+	pdf.Line(22, pdf.GetY(), 188, pdf.GetY())
+	pdf.Ln(8)
+	pdf.SetTextColor(32, 47, 62)
+	pdf.SetFont("Helvetica", "", 12)
+	for _, line := range strings.Split(narrative, "\n") {
+		pdf.MultiCell(0, 7, line, "", "L", false)
+		pdf.Ln(3)
+	}
+	return pdf.Output(output)
 }
 
 func title(value string) string {
@@ -64,8 +105,7 @@ func BuildHTML(reportID string, summary analytics.DashboardSummary, narrative st
     <div class="metric"><span>Training volume</span><strong>%.0f kg</strong></div>
     <div class="metric"><span>Calories in</span><strong>%.0f kcal</strong></div>
     <div class="metric"><span>Calorie status</span><strong>%s</strong></div>
-    <div class="metric"><span>Meal quality</span><strong>%.0f%%</strong></div>
-    <div class="metric"><span>Goal adherence</span><strong>%.0f%%</strong></div>
+    <div class="metric"><span>Meal logging coverage</span><strong>%d / %.0f days</strong></div>
   </div>
   <div class="summary">%s</div>
 </body>
@@ -76,9 +116,9 @@ func BuildHTML(reportID string, summary analytics.DashboardSummary, narrative st
 		summary.WorkoutSessions,
 		summary.TrainingVolume,
 		summary.CaloriesIn,
-		html.EscapeString(summary.CalorieStatus),
-		summary.MealQualityScore,
-		summary.GoalAdherence,
+		html.EscapeString(strings.ReplaceAll(summary.CalorieStatus, "_", " ")),
+		summary.MealLogDays,
+		summary.Days,
 		escapedNarrative,
 	)
 }

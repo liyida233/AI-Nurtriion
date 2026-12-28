@@ -92,7 +92,7 @@ func (c Controller) UpdateMilestone(ctx *gin.Context) {
 	if !bind(ctx, &req) {
 		return
 	}
-	milestone, err := c.service.UpdateMilestone(ctx.Request.Context(), userID, ctx.Param("id"), ctx.Param("milestoneId"), req.Completed)
+	milestone, err := c.service.UpdateMilestone(ctx.Request.Context(), userID, ctx.Param("id"), ctx.Param("milestoneId"), *req.Completed)
 	respond(ctx, milestone, err)
 }
 
@@ -153,6 +153,7 @@ func isValidationError(message string) bool {
 		"weight loss target appears",
 		"workout frequency target should",
 		"milestone dueDate must be",
+		"milestone target must be",
 		"status must be",
 	}
 	for _, prefix := range prefixes {

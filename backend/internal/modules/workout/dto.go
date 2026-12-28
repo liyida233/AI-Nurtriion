@@ -21,7 +21,7 @@ type SessionRequest struct {
 	Category    string         `json:"category" binding:"required"`
 	DurationMin int            `json:"durationMin" binding:"required,min=1"`
 	Notes       string         `json:"notes"`
-	Entries     []EntryRequest `json:"entries" binding:"required,min=1"`
+	Entries     []EntryRequest `json:"entries" binding:"required,min=1,dive"`
 }
 
 type Indicators struct {

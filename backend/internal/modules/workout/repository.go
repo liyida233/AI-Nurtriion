@@ -5,6 +5,7 @@ import (
 
 	"ai-nutrition/backend/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Repository struct {
@@ -75,6 +76,10 @@ func (r Repository) ReplaceSession(ctx context.Context, session *models.WorkoutS
 func (r Repository) DeleteSession(ctx context.Context, userID, id string) (int64, error) {
 	var rows int64
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var session models.WorkoutSession
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&session, "id = ? AND user_id = ?", id, userID).Error; err != nil {
+			return err
+		}
 		if err := tx.Delete(&models.WorkoutEntry{}, "session_id = ?", id).Error; err != nil {
 			return err
 		}

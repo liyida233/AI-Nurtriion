@@ -198,8 +198,17 @@ CREATE TABLE IF NOT EXISTS progress_reports (
   generated_at DATETIME(6),
   summary TEXT,
   file_url VARCHAR(255),
+  html MEDIUMTEXT,
+  archived BOOLEAN NOT NULL DEFAULT FALSE,
   created_at DATETIME(6) NOT NULL,
   updated_at DATETIME(6) NOT NULL,
   INDEX idx_progress_reports_user_id (user_id),
   CONSTRAINT fk_progress_reports_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS report_schedules (
+  user_id CHAR(36) PRIMARY KEY,
+  weekly BOOLEAN NOT NULL DEFAULT FALSE,
+  monthly BOOLEAN NOT NULL DEFAULT FALSE,
+  CONSTRAINT fk_report_schedules_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );

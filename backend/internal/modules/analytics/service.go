@@ -33,7 +33,7 @@ func BuildSummary(ctx context.Context, db *gorm.DB, userID string, period string
 }
 
 func (s Service) BuildSummary(ctx context.Context, userID string, period string, start, end time.Time, persist bool) (DashboardSummary, error) {
-	days := math.Max(1, math.Ceil(end.Sub(start).Hours()/24))
+	days := calendarDays(start, end)
 
 	summary := DashboardSummary{Period: period, GeneratedAt: time.Now(), StartDate: start, EndDate: end, Days: days}
 
@@ -52,6 +52,13 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 	summary.ProgressiveOverloadStatus = ProgressiveOverloadStatus(sessions)
 	summary.MuscleGroupDistribution = MuscleGroupDistribution(sessions)
 	summary.MuscleGroupWarnings = MuscleGroupWarnings(summary.MuscleGroupDistribution)
+	if period == "weekly" || period == "monthly" {
+		previousStart := start.AddDate(0, 0, -int(days))
+		summary.PreviousPeriod, err = s.repo.WorkoutComparison(ctx, userID, previousStart, start.Add(-time.Nanosecond))
+		if err != nil {
+			return summary, err
+		}
+	}
 
 	meals, err := s.repo.Meals(ctx, userID, start, end)
 	if err != nil {
@@ -69,17 +76,17 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 	summary.MealLogDays = int64(len(mealLogDays))
 	summary.ProteinRatio, summary.CarbohydrateRatio, summary.FatRatio = MacroRatios(summary.Protein, summary.Carbohydrates, summary.Fat)
 
-	if profile, err := s.repo.Profile(ctx, userID); err == nil {
-		summary.EstimatedBMR = EstimateBMR(profile)
-		summary.EstimatedTDEE = summary.EstimatedBMR * ActivityFactor(profile.ActivityLevel)
-		summary.CalorieBalance = summary.CaloriesIn - summary.EstimatedTDEE*days
-		summary.CalorieStatus = ClassifyCalorieBalance(summary.CalorieBalance)
+	profile, err := s.repo.Profile(ctx, userID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return summary, err
 	}
+	applyCalorieEstimate(&summary, profile)
 
 	bodyRecords, err := s.repo.BodyRecords(ctx, userID, end)
 	if err != nil {
 		return summary, err
 	}
+	summary.RecentWeightDirection = recentWeightDirection(bodyRecords, end)
 	if len(bodyRecords) > 0 {
 		summary.LatestWeightKg = bodyRecords[len(bodyRecords)-1].WeightKg
 		summary.WeightMovingAverage7DayKg = MovingAverageWeight(bodyRecords, 7)
@@ -97,6 +104,9 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 		return summary, err
 	}
 	for _, goal := range goals {
+		if goal.Status != "active" && goal.Status != "completed" {
+			continue
+		}
 		for _, milestone := range goal.Milestones {
 			summary.TotalMilestones++
 			if milestone.Completed {
@@ -112,13 +122,15 @@ func (s Service) BuildSummary(ctx context.Context, userID string, period string,
 	summary.MealQualityScore = MealQualityScore(summary)
 
 	if persist {
-		_ = s.repo.SaveSnapshot(ctx, summary.ToSnapshot(userID, start, end))
+		if err := s.repo.SaveSnapshot(ctx, summary.ToSnapshot(userID, start, end)); err != nil {
+			return summary, err
+		}
 	}
 
 	return summary, nil
 }
 
-func (s Service) CachedSummary(ctx context.Context, userID, period string) (DashboardSummary, bool) {
+func (s Service) CachedSummary(ctx context.Context, userID, period string, start, end time.Time) (DashboardSummary, bool) {
 	var summary DashboardSummary
 	if s.redis == nil || period != "weekly" {
 		return summary, false
@@ -131,7 +143,7 @@ func (s Service) CachedSummary(ctx context.Context, userID, period string) (Dash
 	if err := json.Unmarshal([]byte(value), &summary); err != nil {
 		return summary, false
 	}
-	return summary, true
+	return summary, summary.StartDate.Equal(start) && summary.EndDate.Equal(end)
 }
 
 func ResolveRange(period, startDate, endDate string) (time.Time, time.Time, string, error) {
@@ -143,7 +155,7 @@ func ResolveRange(period, startDate, endDate string) (time.Time, time.Time, stri
 	case "daily":
 		return startOfDay(now), end, "daily", nil
 	case "monthly":
-		return startOfDay(now.AddDate(0, -1, 0)), end, "monthly", nil
+		return startOfDay(now.AddDate(0, 0, -29)), end, "monthly", nil
 	case "custom":
 		start, err := parseDate(startDate)
 		if err != nil {
@@ -163,7 +175,14 @@ func ResolveRange(period, startDate, endDate string) (time.Time, time.Time, stri
 }
 
 func parseDate(value string) (time.Time, error) {
-	return time.Parse("2006-01-02", value)
+	return time.ParseInLocation("2006-01-02", value, time.Local)
+}
+
+func calendarDays(start, end time.Time) float64 {
+	date := func(t time.Time) time.Time {
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	}
+	return math.Max(1, date(end).Sub(date(start)).Hours()/24+1)
 }
 
 func startOfDay(value time.Time) time.Time {

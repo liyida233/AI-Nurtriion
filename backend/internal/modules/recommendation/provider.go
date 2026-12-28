@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -14,23 +15,25 @@ import (
 )
 
 type Provider interface {
-	Generate(ctx context.Context, kind string, summary analytics.DashboardSummary) (string, error)
+	Generate(ctx context.Context, kind string, summary analytics.DashboardSummary, preference string) (string, error)
 }
 
 type MockProvider struct{}
 
-func (p MockProvider) Generate(_ context.Context, kind string, summary analytics.DashboardSummary) (string, error) {
+func (p MockProvider) Generate(_ context.Context, kind string, summary analytics.DashboardSummary, preference string) (string, error) {
 	lines := []string{
 		"Weekly recommendation:",
 		"- Keep this as general wellness guidance, not medical advice.",
 	}
 
 	if kind == "meal" || kind == "weekly" {
-		if summary.Protein < 420 {
-			lines = append(lines, "- Protein intake looks low for the week; add lean protein to one or two meals per day.")
+		if float64(summary.MealLogDays) < summary.Days {
+			lines = append(lines, "- Review meal logging coverage before drawing conclusions about the full week.")
+		} else if summary.Protein < 60*summary.Days {
+			lines = append(lines, "- Review whether logged meals include a variety of protein sources.")
 		}
-		if summary.CalorieBalance > 2500 {
-			lines = append(lines, "- Recent calorie balance is high; consider smaller portions or lower-calorie snacks.")
+		if summary.CalorieStatus == "surplus" {
+			lines = append(lines, "- Compare the estimated calorie balance with your stated goal.")
 		}
 	}
 
@@ -47,6 +50,14 @@ func (p MockProvider) Generate(_ context.Context, kind string, summary analytics
 	}
 	if summary.ActiveGoals == 0 {
 		lines = append(lines, "- Add one SMART goal so future recommendations can be more targeted.")
+	}
+	switch preference {
+	case "too_difficult":
+		lines = append(lines, "- Start with one manageable change and review it at your next check-in.")
+	case "too_easy":
+		lines = append(lines, "- Pick a measurable milestone and review it after a week of consistent logging.")
+	case "not_suitable":
+		lines = append(lines, "- Choose a different routine or meal option that fits your preferences and schedule.")
 	}
 
 	return strings.Join(lines, "\n"), nil
@@ -71,12 +82,12 @@ func NewProvider(cfg config.Config) Provider {
 	return MockProvider{}
 }
 
-func (p OpenAICompatibleProvider) Generate(ctx context.Context, kind string, summary analytics.DashboardSummary) (string, error) {
+func (p OpenAICompatibleProvider) Generate(ctx context.Context, kind string, summary analytics.DashboardSummary, preference string) (string, error) {
 	if p.apiKey == "" {
 		return "", errors.New("AI_API_KEY is required for openai_compatible provider")
 	}
 
-	prompt, err := buildPrompt(kind, summary)
+	prompt, err := buildPrompt(kind, summary, preference)
 	if err != nil {
 		return "", err
 	}
@@ -86,7 +97,7 @@ func (p OpenAICompatibleProvider) Generate(ctx context.Context, kind string, sum
 		Messages: []chatMessage{
 			{
 				Role:    "system",
-				Content: "You generate concise, safe, general wellness recommendations. Avoid medical diagnosis, extreme dieting, or unsafe training advice.",
+				Content: "Use only supplied indicators for general wellness guidance. Do not invent measurements or infer a calorie balance when meal coverage is incomplete. Avoid diagnosis, treatment, calorie prescriptions, and unsafe training advice.",
 			},
 			{
 				Role:    "user",
@@ -117,21 +128,37 @@ func (p OpenAICompatibleProvider) Generate(ctx context.Context, kind string, sum
 	}
 
 	var decoded chatCompletionResponse
-	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&decoded); err != nil {
 		return "", err
 	}
 	if len(decoded.Choices) == 0 {
 		return "", errors.New("AI provider returned no choices")
 	}
-	return decoded.Choices[0].Message.Content, nil
+	content := strings.TrimSpace(decoded.Choices[0].Message.Content)
+	var output struct {
+		Suggestions []string `json:"suggestions"`
+	}
+	if err := json.Unmarshal([]byte(content), &output); err != nil || len(output.Suggestions) < 1 || len(output.Suggestions) > 5 {
+		return "", errInvalidOutput
+	}
+	for i, item := range output.Suggestions {
+		item = strings.TrimSpace(item)
+		if item == "" || len(item) > 500 {
+			return "", errInvalidOutput
+		}
+		output.Suggestions[i] = "- " + item
+	}
+	return strings.Join(output.Suggestions, "\n"), nil
 }
 
-func buildPrompt(kind string, summary analytics.DashboardSummary) (string, error) {
+func buildPrompt(kind string, summary analytics.DashboardSummary, preference string) (string, error) {
 	payload, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	return "Recommendation type: " + kind + "\nUser analytics JSON:\n" + string(payload) + "\nReturn 4-6 bullet points with brief explanations.", nil
+	return "Recommendation type: " + kind + "\nPrevious suitability: " + preference +
+		"\nUser analytics JSON:\n" + string(payload) +
+		"\nAdapt the difficulty or approach to the previous suitability. Return only a JSON object with a suggestions array containing 1-5 concise strings.", nil
 }
 
 type chatCompletionRequest struct {

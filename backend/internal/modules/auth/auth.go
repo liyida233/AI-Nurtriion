@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -129,17 +130,38 @@ func (h Handler) Logout(c *gin.Context) {
 		return
 	}
 	if h.redis != nil {
-		_ = h.redis.Del(c.Request.Context(), "session:"+userID).Err()
+		sessionID, _ := c.Get("sessionId")
+		key := "session:" + userID
+		err := h.redis.Watch(c.Request.Context(), func(tx *redis.Tx) error {
+			value, err := tx.Get(c.Request.Context(), key).Result()
+			if errors.Is(err, redis.Nil) || (err == nil && value != sessionID) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			_, err = tx.TxPipelined(c.Request.Context(), func(pipe redis.Pipeliner) error {
+				pipe.Del(c.Request.Context(), key)
+				return nil
+			})
+			return err
+		}, key)
+		if err != nil && !errors.Is(err, redis.TxFailedErr) {
+			httpctx.Error(c, http.StatusServiceUnavailable, "could not end the session")
+			return
+		}
 	}
 	httpctx.OK(c, gin.H{"loggedOut": true})
 }
 
 func (h Handler) issueToken(ctx context.Context, userID string) (string, error) {
 	expiresAt := time.Now().Add(24 * time.Hour)
+	sessionID := uuid.NewString()
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"sub": userID,
 		"exp": expiresAt.Unix(),
 		"iat": time.Now().Unix(),
+		"jti": sessionID,
 	})
 
 	signed, err := token.SignedString([]byte(h.cfg.JWTSecret))
@@ -148,7 +170,9 @@ func (h Handler) issueToken(ctx context.Context, userID string) (string, error) 
 	}
 
 	if h.redis != nil {
-		_ = h.redis.Set(ctx, "session:"+userID, "active", time.Until(expiresAt)).Err()
+		if err := h.redis.Set(ctx, "session:"+userID, sessionID, time.Until(expiresAt)).Err(); err != nil {
+			return "", err
+		}
 	}
 
 	return signed, nil

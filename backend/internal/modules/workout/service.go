@@ -157,7 +157,7 @@ func buildEntries(sessionID string, items []EntryRequest) []models.WorkoutEntry 
 }
 
 func parseDate(value, field string) (time.Time, error) {
-	parsed, err := time.Parse("2006-01-02", value)
+	parsed, err := time.ParseInLocation("2006-01-02", value, time.Local)
 	if err != nil {
 		return time.Time{}, errors.New(field + " must be YYYY-MM-DD")
 	}

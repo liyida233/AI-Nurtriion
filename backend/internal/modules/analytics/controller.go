@@ -36,7 +36,7 @@ func (c Controller) Summary(ctx *gin.Context) {
 		return
 	}
 
-	if cached, ok := c.service.CachedSummary(ctx.Request.Context(), userID, normalizedPeriod); ok && !persist {
+	if cached, ok := c.service.CachedSummary(ctx.Request.Context(), userID, normalizedPeriod, start, end); ok && !persist {
 		httpctx.OK(ctx, cached)
 		return
 	}

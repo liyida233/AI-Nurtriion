@@ -37,6 +37,11 @@ button:hover {
   border-color: #60758f;
 }
 
+button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
 .primary {
   background: #1f4e79;
   border-color: #1f4e79;
@@ -444,6 +449,17 @@ td {
   background: #ecfdf3;
   border-color: #abefc6;
   color: #067647;
+}
+
+.report-schedule label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.report-schedule input {
+  margin: 0;
+  width: auto;
 }
 
 @media (max-width: 760px) {

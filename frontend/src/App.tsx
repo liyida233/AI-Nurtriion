@@ -57,6 +57,7 @@ type DashboardSummary = {
   carbohydrates: number;
   fat: number;
   mealCount: number;
+  mealLogDays: number;
   mealQualityScore: number;
   proteinRatio: number;
   carbohydrateRatio: number;
@@ -69,10 +70,12 @@ type DashboardSummary = {
   latestWeightKg: number;
   weightMovingAverage7DayKg: number;
   weightTrend: string;
+  recentWeightDirection: string;
   activeGoals: number;
   completedMilestones: number;
   totalMilestones: number;
   goalAdherence: number;
+  previousPeriod?: { startDate: string; endDate: string; workoutSessions: number; trainingVolume: number };
 };
 
 type Exercise = {
@@ -158,6 +161,7 @@ type Recommendation = {
   id: string;
   type: string;
   content: string;
+  promptContext: string;
   createdAt: string;
 };
 
@@ -200,7 +204,11 @@ export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem("token") ?? "");
   const [user, setUser] = useState<User | null>(() => {
     const cached = localStorage.getItem("user");
-    return cached ? JSON.parse(cached) : null;
+    try {
+      return cached ? JSON.parse(cached) : null;
+    } catch {
+      return null;
+    }
   });
   const [active, setActive] = useState<NavKey>("dashboard");
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -231,15 +239,19 @@ export default function App() {
   }
 
   useEffect(() => {
+    let current = true;
     if (token) {
       loadDashboard();
       api<User>("/auth/me", {}, token).then((result) => {
+        if (!current) return;
         if (result.data) {
           localStorage.setItem("user", JSON.stringify(result.data));
           setUser(result.data);
         }
+        if (result.status === 401) clearSession();
       });
     }
+    return () => { current = false; };
   }, [token]);
 
   function saveAuth(auth: AuthResponse) {
@@ -252,14 +264,23 @@ export default function App() {
 
   async function logout() {
     if (token) {
-      await api("/auth/logout", { method: "POST" }, token);
+      const result = await api("/auth/logout", { method: "POST" }, token);
+      if (result.error && result.status !== 401) {
+        setMessage(result.error);
+        return;
+      }
     }
+    clearSession();
+  }
+
+  function clearSession() {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
     setToken("");
     setUser(null);
     setSummary(null);
     setActive("dashboard");
+    setMessage("");
   }
 
   if (!token) {
@@ -314,7 +335,7 @@ export default function App() {
           </button>
         </header>
 
-        {message && <div className="notice">{message}</div>}
+        {message && <div className="notice" role="status">{message}</div>}
 
         {active === "dashboard" && (
           <Dashboard
@@ -421,12 +442,12 @@ function Dashboard({
       ["Training Volume", `${round(summary?.trainingVolume)} kg`],
       ["Consistency", `${round(summary?.workoutConsistency)}%`],
       ["Progressive Load", readable(summary?.progressiveOverloadStatus)],
-      ["Calories In", `${round(summary?.caloriesIn)} kcal`],
-      ["Meal Quality", `${round(summary?.mealQualityScore)} / 100`],
-      ["Calorie Status", readable(summary?.calorieStatus)],
+      ["Logged Calories", summary?.mealCount ? `${round(summary.caloriesIn)} kcal` : "No logs"],
+      ["Meal Quality", summary?.mealCount ? `${round(summary.mealQualityScore)} / 100` : "No logs"],
+      ["Calorie Status", readable(summary?.calorieStatus) || "No data"],
       ["Weight Trend", readable(summary?.weightTrend) || "No data"],
-      ["7-Day Weight Avg", `${round(summary?.weightMovingAverage7DayKg)} kg`],
-      ["Goal Adherence", `${round(summary?.goalAdherence)}%`]
+      ["7-Day Weight Avg", summary?.weightMovingAverage7DayKg ? `${round(summary.weightMovingAverage7DayKg)} kg` : "No data"],
+      ["Goal Adherence", summary?.totalMilestones ? `${round(summary.goalAdherence)}%` : "No milestones"]
     ],
     [summary]
   );
@@ -469,6 +490,13 @@ function Dashboard({
         <span className="muted">
           Current range: {summary ? `${formatDate(summary.startDate)} to ${formatDate(summary.endDate)}` : "No data loaded"}
         </span>
+        {summary && (
+          <p className="muted">
+            Meals logged on {summary.mealLogDays} of {summary.days} days.
+            {summary.calorieStatus === "insufficient_meal_coverage" && " The calorie balance is unavailable for an incomplete period."}
+            {summary.calorieStatus === "profile_required" && " Complete your profile to estimate energy expenditure."}
+          </p>
+        )}
       </Panel>
       <div className="content-grid">
         {cards.map(([label, value]) => (
@@ -478,6 +506,16 @@ function Dashboard({
           </article>
         ))}
       </div>
+      {summary?.previousPeriod && (
+        <Panel title="Workout Period Comparison">
+          <p className="muted">Previous range: {formatDate(summary.previousPeriod.startDate)} to {formatDate(summary.previousPeriod.endDate)}</p>
+          <div className="split-row"><span>Sessions, current / previous</span><strong>{summary.workoutSessions} / {summary.previousPeriod.workoutSessions}</strong></div>
+          <div className="split-row"><span>Training volume, current / previous</span><strong>{round(summary.trainingVolume)} / {round(summary.previousPeriod.trainingVolume)} kg</strong></div>
+        </Panel>
+      )}
+      {summary?.recentWeightDirection && (
+        <div className="muted">Recent weight direction (14 days): {readable(summary.recentWeightDirection)}</div>
+      )}
       <section className="two-column">
         <Panel title="Macro Split">
           <div className="content-grid compact">
@@ -765,7 +803,7 @@ function NutritionPanel({ token, onChanged, setMessage }: PanelProps) {
   }, [foods, foodSearch]);
 
   const mealsForSelectedDate = useMemo(
-    () => meals.filter((meal) => dateInput(meal.mealTime) === selectedMealDate),
+    () => meals.filter((meal) => dateTimeInput(meal.mealTime).slice(0, 10) === selectedMealDate),
     [meals, selectedMealDate]
   );
 
@@ -1070,7 +1108,11 @@ function GoalPanel({ token, onChanged, setMessage }: PanelProps) {
                 targetValue: Number(values.targetValue),
                 deadline: values.deadline,
                 priority: values.priority,
-                milestones
+                milestones: editing && milestones.every((item, index) => {
+                  const original = editing.milestones?.[index];
+                  return original && item.title === original.title && item.targetValue === original.targetValue &&
+                    item.dueDate === dateInput(original.dueDate);
+                }) ? undefined : milestones
               })
             }, token);
             if (result.error) return setMessage(result.error);
@@ -1096,9 +1138,14 @@ function GoalPanel({ token, onChanged, setMessage }: PanelProps) {
               <button onClick={() => updateStatus(goal, goal.status === "active" ? "completed" : "active")}>
                 {goal.status === "active" ? "Complete" : "Reactivate"}
               </button>
+              {goal.status === "active" && <button onClick={() => updateStatus(goal, "paused")}>Pause</button>}
+              {(goal.status === "active" || goal.status === "paused") && <button onClick={() => updateStatus(goal, "cancelled")}>Cancel goal</button>}
               <IconAction title="Delete goal" onClick={() => remove(goal.id)} icon={<Trash2 size={16} />} />
             </div>
           </div>
+          {goal.status === "active" && (goal.milestones ?? []).filter((milestone) => !milestone.completed && dateInput(milestone.dueDate) < today()).length >= 2 && (
+            <p className="notice">Multiple milestones are overdue. Review the target or deadline and set a smaller next milestone.</p>
+          )}
           {(goal.milestones ?? []).length > 0 && (
             <div className="milestone-list">
               {(goal.milestones ?? []).map((milestone) => (
@@ -1122,6 +1169,9 @@ function GoalPanel({ token, onChanged, setMessage }: PanelProps) {
 function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
   const [reports, setReports] = useState<ProgressReport[]>([]);
   const [range, setRange] = useState({ periodType: "weekly", startDate: today(), endDate: today() });
+  const [generating, setGenerating] = useState(false);
+  const [schedule, setSchedule] = useState<{ weekly: boolean; monthly: boolean } | null>(null);
+  const [savingSchedule, setSavingSchedule] = useState(false);
 
   async function reload() {
     const result = await api<ProgressReport[]>("/reports", {}, token);
@@ -1130,9 +1180,26 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
 
   useEffect(() => {
     reload();
+    api<{ weekly: boolean; monthly: boolean }>("/reports/schedule", {}, token).then((result) => {
+      if (result.data) setSchedule(result.data);
+      if (result.error) setMessage(result.error);
+    });
   }, [token]);
 
+  async function updateSchedule(period: "weekly" | "monthly", enabled: boolean) {
+    if (!schedule) return;
+    setSavingSchedule(true);
+    const result = await api<typeof schedule>("/reports/schedule", {
+      method: "PUT",
+      body: JSON.stringify({ ...schedule, [period]: enabled })
+    }, token);
+    setSavingSchedule(false);
+    if (result.error) return setMessage(result.error);
+    if (result.data) setSchedule(result.data);
+  }
+
   async function generate() {
+    setGenerating(true);
     const payload =
       range.periodType === "custom"
         ? range
@@ -1142,6 +1209,7 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
       { method: "POST", body: JSON.stringify(payload) },
       token
     );
+    setGenerating(false);
     if (result.error) return setMessage(result.error);
     setMessage(`${range.periodType} report generated`);
     await reload();
@@ -1155,19 +1223,27 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
     await reload();
   }
 
-  async function download(report: ProgressReport) {
-    const result = await downloadFile(`/reports/${report.id}/download`, token);
+  async function download(report: ProgressReport, format: "html" | "pdf") {
+    const result = await downloadFile(`/reports/${report.id}/download?format=${format}`, token);
     if (result.error || !result.data) return setMessage(result.error ?? "Download failed");
     const url = URL.createObjectURL(result.data);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `progress-report-${report.id}.html`;
+    link.download = `progress-report-${report.id}.${format}`;
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   return (
     <section className="panel-stack">
+      {schedule && (
+        <Panel title="Automatic Reports">
+          <div className="action-row report-schedule">
+            <label><input type="checkbox" checked={schedule.weekly} disabled={savingSchedule} onChange={(event) => updateSchedule("weekly", event.target.checked)} /> Weekly</label>
+            <label><input type="checkbox" checked={schedule.monthly} disabled={savingSchedule} onChange={(event) => updateSchedule("monthly", event.target.checked)} /> Monthly</label>
+          </div>
+        </Panel>
+      )}
       <Panel title="Generate Report">
         <div className="filter-row">
           <label>
@@ -1191,7 +1267,7 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
               </label>
             </>
           )}
-          <button className="primary" onClick={generate}>Generate report</button>
+          <button className="primary" onClick={generate} disabled={generating}>{generating ? "Generating…" : "Generate report"}</button>
         </div>
       </Panel>
       {reports.length === 0 && <EmptyState text="No reports yet" />}
@@ -1200,7 +1276,8 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
           <span>{readable(report.periodType)} / {formatDateTime(report.generatedAt)}</span>
           <pre>{report.summary}</pre>
           <div className="action-row">
-            <IconAction title="Download report" onClick={() => download(report)} icon={<Download size={16} />} label="Download" />
+            <IconAction title="Download PDF" onClick={() => download(report, "pdf")} icon={<Download size={16} />} label="PDF" />
+            <IconAction title="Download HTML" onClick={() => download(report, "html")} icon={<Download size={16} />} label="HTML" />
             <IconAction title="Delete report" onClick={() => remove(report.id)} icon={<Trash2 size={16} />} label="Delete" />
           </div>
         </article>
@@ -1211,6 +1288,9 @@ function ReportPanel({ token, onChanged, setMessage }: PanelProps) {
 
 function AIPanel({ token, onChanged, setMessage }: PanelProps) {
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
+  const [generating, setGenerating] = useState(false);
+  const [feedbackFor, setFeedbackFor] = useState("");
+  const [sendingFeedback, setSendingFeedback] = useState(false);
 
   async function reload() {
     const result = await api<Recommendation[]>("/recommendations", {}, token);
@@ -1222,7 +1302,10 @@ function AIPanel({ token, onChanged, setMessage }: PanelProps) {
   }, [token]);
 
   async function generate(type: string) {
+    setGenerating(true);
+    setMessage("");
     const result = await api<Recommendation>("/recommendations/generate", { method: "POST", body: JSON.stringify({ type }) }, token);
+    setGenerating(false);
     if (result.error) return setMessage(result.error);
     setMessage("Recommendation generated");
     await reload();
@@ -1236,36 +1319,63 @@ function AIPanel({ token, onChanged, setMessage }: PanelProps) {
     await reload();
   }
 
-  async function feedback(id: string, rating: string) {
+  async function feedback(id: string, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    setSendingFeedback(true);
     const result = await api(`/recommendations/${id}/feedback`, {
       method: "POST",
-      body: JSON.stringify({ rating, suitability: "general", comment: "" })
+      body: JSON.stringify({
+        rating: values.get("rating"),
+        suitability: values.get("suitability"),
+        comment: values.get("comment")
+      })
     }, token);
+    setSendingFeedback(false);
     if (result.error) return setMessage(result.error);
+    setFeedbackFor("");
     setMessage("Feedback submitted");
   }
 
   return (
     <section className="panel-stack">
       <div className="action-row">
-        <button className="primary" onClick={() => generate("weekly")}>Generate weekly feedback</button>
-        <button onClick={() => generate("workout")}>Workout plan</button>
-        <button onClick={() => generate("meal")}>Meal idea</button>
+        <button className="primary" disabled={generating} onClick={() => generate("weekly")}>{generating ? "Generating…" : "Generate weekly feedback"}</button>
+        <button disabled={generating} onClick={() => generate("workout")}>Workout plan</button>
+        <button disabled={generating} onClick={() => generate("meal")}>Meal idea</button>
       </div>
       {recommendations.length === 0 && <EmptyState text="No AI recommendations yet" />}
       {recommendations.map((item) => (
         <article className="recommendation" key={item.id}>
-          <span>{readable(item.type)} / {formatDateTime(item.createdAt)}</span>
+          <span>{readable(item.type)} / {recommendationSource(item.promptContext)} / {formatDateTime(item.createdAt)}</span>
           <pre>{item.content}</pre>
           <div className="action-row">
-            <button onClick={() => feedback(item.id, "useful")}>Useful</button>
-            <button onClick={() => feedback(item.id, "not_useful")}>Not useful</button>
+            <button aria-expanded={feedbackFor === item.id} disabled={sendingFeedback} onClick={() => setFeedbackFor(feedbackFor === item.id ? "" : item.id)}>Leave feedback</button>
             <IconAction title="Delete recommendation" onClick={() => remove(item.id)} icon={<Trash2 size={16} />} label="Delete" />
           </div>
+          {feedbackFor === item.id && (
+            <form className="filter-row" onSubmit={(event) => feedback(item.id, event)}>
+              <label>Rating<select name="rating"><option value="useful">Useful</option><option value="not_useful">Not useful</option></select></label>
+              <label>Suitability<select name="suitability"><option value="general">No adjustment</option><option value="too_difficult">Too difficult</option><option value="too_easy">Too easy</option><option value="not_suitable">Not suitable</option></select></label>
+              <label>Comment<input name="comment" maxLength={500} /></label>
+              <button className="primary" disabled={sendingFeedback}>{sendingFeedback ? "Submitting…" : "Submit"}</button>
+            </form>
+          )}
         </article>
       ))}
     </section>
   );
+}
+
+function recommendationSource(context: string) {
+  try {
+    const provider = JSON.parse(context).provider;
+    if (provider === "mock") return "Rule-based";
+    if (provider === "openai" || provider === "openai_compatible") return "LLM";
+  } catch {
+    // Older records may not have a valid context payload.
+  }
+  return "Source unavailable";
 }
 
 function AdminPanel({ token, setMessage }: PanelProps) {
@@ -1571,19 +1681,23 @@ function coerceNumbers(values: Record<string, string>) {
 }
 
 function today() {
-  return new Date().toISOString().slice(0, 10);
+  return localDate(new Date());
 }
 
 function nextMonth() {
   const date = new Date();
   date.setMonth(date.getMonth() + 1);
-  return date.toISOString().slice(0, 10);
+  return localDate(date);
 }
 
 function nextWeek(weeks: number) {
   const date = new Date();
   date.setDate(date.getDate() + weeks * 7);
-  return date.toISOString().slice(0, 10);
+  return localDate(date);
+}
+
+function localDate(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 function localDateTime() {
@@ -1610,7 +1724,7 @@ function formatDateTime(value?: string) {
 
 function dateInput(value?: string) {
   if (!value) return "";
-  return new Date(value).toISOString().slice(0, 10);
+  return value.slice(0, 10);
 }
 
 function dateTimeInput(value?: string) {

@@ -5,6 +5,7 @@ import (
 
 	"ai-nutrition/backend/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Repository struct {
@@ -34,13 +35,25 @@ func (r Repository) Get(ctx context.Context, userID, id string) (models.Goal, er
 	return goal, err
 }
 
-func (r Repository) Save(ctx context.Context, goal *models.Goal) error {
-	return r.db.WithContext(ctx).Save(goal).Error
+func (r Repository) UpdateStatus(ctx context.Context, userID, goalID, status string) error {
+	return r.db.WithContext(ctx).Model(&models.Goal{}).Where("id = ? AND user_id = ?", goalID, userID).
+		Update("status", status).Error
 }
 
-func (r Repository) ReplaceMilestones(ctx context.Context, goalID string, milestones []models.GoalMilestone) error {
+func (r Repository) Update(ctx context.Context, goal models.Goal, milestones []models.GoalMilestone) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Delete(&models.GoalMilestone{}, "goal_id = ?", goalID).Error; err != nil {
+		var existing models.Goal
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "id = ? AND user_id = ?", goal.ID, goal.UserID).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.Goal{}).Where("id = ? AND user_id = ?", goal.ID, goal.UserID).
+			Select("GoalType", "TargetMetric", "TargetValue", "Deadline", "Priority").Updates(goal).Error; err != nil {
+			return err
+		}
+		if milestones == nil {
+			return nil
+		}
+		if err := tx.Delete(&models.GoalMilestone{}, "goal_id = ?", goal.ID).Error; err != nil {
 			return err
 		}
 		if len(milestones) == 0 {
@@ -57,6 +70,10 @@ func (r Repository) Create(ctx context.Context, goal *models.Goal) error {
 func (r Repository) Delete(ctx context.Context, userID, id string) (int64, error) {
 	var rows int64
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var goal models.Goal
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&goal, "id = ? AND user_id = ?", id, userID).Error; err != nil {
+			return err
+		}
 		if err := tx.Delete(&models.GoalMilestone{}, "goal_id = ?", id).Error; err != nil {
 			return err
 		}
@@ -74,5 +91,7 @@ func (r Repository) GetMilestone(ctx context.Context, goalID, milestoneID string
 }
 
 func (r Repository) SaveMilestone(ctx context.Context, milestone *models.GoalMilestone) error {
-	return r.db.WithContext(ctx).Save(milestone).Error
+	return r.db.WithContext(ctx).Model(&models.GoalMilestone{}).
+		Where("id = ? AND goal_id = ?", milestone.ID, milestone.GoalID).
+		Update("completed", milestone.Completed).Error
 }

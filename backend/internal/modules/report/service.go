@@ -2,7 +2,6 @@ package report
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -40,23 +39,23 @@ func (s Service) Generate(ctx context.Context, userID string, req GenerateReques
 	if err != nil {
 		return GeneratedReport{}, err
 	}
+	return s.generate(ctx, userID, uuid.NewString(), period, start, end)
+}
+
+func (s Service) generate(ctx context.Context, userID, id, period string, start, end time.Time) (GeneratedReport, error) {
 	summary, err := analytics.NewService(s.db, nil).BuildSummary(ctx, userID, period, start, end, false)
 	if err != nil {
 		return GeneratedReport{}, err
 	}
 	report := models.ProgressReport{
-		ID:          uuid.NewString(),
+		ID:          id,
 		UserID:      userID,
 		PeriodType:  period,
 		GeneratedAt: time.Now(),
 		Summary:     BuildNarrativeSummary(summary),
-		FileURL:     "",
+		FileURL:     "/api/reports/" + id + "/download",
 	}
-	fileURL, err := writeHTMLReport(report.ID, summary, report.Summary)
-	if err != nil {
-		return GeneratedReport{}, err
-	}
-	report.FileURL = fileURL
+	report.HTML = BuildHTML(id, summary, report.Summary)
 	if err := s.repo.Save(ctx, &report); err != nil {
 		return GeneratedReport{}, err
 	}
@@ -64,7 +63,10 @@ func (s Service) Generate(ctx context.Context, userID string, req GenerateReques
 }
 
 func (s Service) Delete(ctx context.Context, userID, id string) error {
-	report, getErr := s.repo.Get(ctx, userID, id)
+	report, err := s.repo.Get(ctx, userID, id)
+	if err != nil {
+		return err
+	}
 	rows, err := s.repo.Delete(ctx, userID, id)
 	if err != nil {
 		return err
@@ -72,34 +74,10 @@ func (s Service) Delete(ctx context.Context, userID, id string) error {
 	if rows == 0 {
 		return gorm.ErrRecordNotFound
 	}
-	if getErr == nil && report.FileURL != "" {
+	if report.HTML == "" && report.FileURL != "" {
 		_ = os.Remove(reportHTMLPath(report.ID))
 	}
 	return nil
-}
-
-func (s Service) ReportFilePath(ctx context.Context, userID, id string) (string, error) {
-	report, err := s.repo.Get(ctx, userID, id)
-	if err != nil {
-		return "", err
-	}
-	if report.FileURL == "" {
-		return "", errors.New("report file not available")
-	}
-	return reportHTMLPath(report.ID), nil
-}
-
-func writeHTMLReport(reportID string, summary analytics.DashboardSummary, narrative string) (string, error) {
-	dir := filepath.Join("storage", "reports")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", err
-	}
-	filename := reportID + ".html"
-	path := filepath.Join(dir, filename)
-	if err := os.WriteFile(path, []byte(BuildHTML(reportID, summary, narrative)), 0644); err != nil {
-		return "", err
-	}
-	return "/api/reports/" + reportID + "/download", nil
 }
 
 func reportHTMLPath(reportID string) string {

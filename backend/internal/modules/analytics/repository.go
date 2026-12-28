@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"ai-nutrition/backend/internal/models"
@@ -31,6 +32,16 @@ func (r Repository) Meals(ctx context.Context, userID string, start, end time.Ti
 	return meals, err
 }
 
+func (r Repository) WorkoutComparison(ctx context.Context, userID string, start, end time.Time) (*PeriodComparison, error) {
+	comparison := &PeriodComparison{StartDate: start, EndDate: end}
+	err := r.db.WithContext(ctx).Table("workout_sessions AS sessions").
+		Select("COUNT(DISTINCT sessions.id) AS workout_sessions, COALESCE(SUM(entries.sets * entries.reps * entries.weight_kg), 0) AS training_volume").
+		Joins("LEFT JOIN workout_entries AS entries ON entries.session_id = sessions.id").
+		Where("sessions.user_id = ? AND sessions.workout_date >= ? AND sessions.workout_date <= ?", userID, start, end).
+		Scan(comparison).Error
+	return comparison, err
+}
+
 func (r Repository) Profile(ctx context.Context, userID string) (models.UserProfile, error) {
 	var profile models.UserProfile
 	err := r.db.WithContext(ctx).Where("user_id = ?", userID).First(&profile).Error
@@ -39,7 +50,9 @@ func (r Repository) Profile(ctx context.Context, userID string) (models.UserProf
 
 func (r Repository) BodyRecords(ctx context.Context, userID string, end time.Time) ([]models.BodyRecord, error) {
 	var records []models.BodyRecord
-	err := r.db.WithContext(ctx).Where("user_id = ? AND record_date <= ?", userID, end).Order("record_date asc").Limit(30).Find(&records).Error
+	err := r.db.WithContext(ctx).Where("user_id = ? AND record_date <= ?", userID, end).
+		Order("record_date DESC, created_at DESC, id DESC").Limit(30).Find(&records).Error
+	slices.Reverse(records)
 	return records, err
 }
 

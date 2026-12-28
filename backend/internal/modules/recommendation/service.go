@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net"
 	"strconv"
 	"time"
 
@@ -14,6 +17,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
+)
+
+var (
+	errInvalidOutput       = errors.New("recommendation did not pass output validation")
+	errProviderUnavailable = errors.New("recommendation provider is temporarily unavailable")
+	errProviderTimeout     = errors.New("recommendation provider timed out")
+	errRateLimited         = errors.New("AI recommendation rate limit exceeded")
 )
 
 type Service struct {
@@ -51,18 +61,35 @@ func (s Service) Generate(ctx context.Context, userID string, req GenerateReques
 		return models.AIRecommendation{}, err
 	}
 
-	contextPayload, _ := json.MarshalIndent(gin.H{
-		"provider": s.cfg.AIProvider,
-		"type":     req.Type,
-		"summary":  summary,
-	}, "", "  ")
+	preference, err := s.repo.LatestPreference(ctx, userID, req.Type)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return models.AIRecommendation{}, err
+	}
 
-	content, err := s.provider.Generate(ctx, req.Type, summary)
+	contextPayload, err := json.MarshalIndent(gin.H{
+		"provider":            s.cfg.AIProvider,
+		"type":                req.Type,
+		"summary":             summary,
+		"previousSuitability": preference,
+	}, "", "  ")
 	if err != nil {
 		return models.AIRecommendation{}, err
 	}
+
+	content, err := s.provider.Generate(ctx, req.Type, summary, preference)
+	if err != nil {
+		var networkError net.Error
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkError) && networkError.Timeout()) {
+			return models.AIRecommendation{}, errProviderTimeout
+		}
+		if errors.Is(err, errInvalidOutput) || errors.Is(err, context.Canceled) {
+			return models.AIRecommendation{}, err
+		}
+		slog.Warn("recommendation provider failed", "provider", s.cfg.AIProvider, "error_type", fmt.Sprintf("%T", err))
+		return models.AIRecommendation{}, errProviderUnavailable
+	}
 	if !IsSafeGeneralWellness(content) {
-		return models.AIRecommendation{}, errors.New("recommendation did not pass safety validation")
+		return models.AIRecommendation{}, errInvalidOutput
 	}
 
 	recommendation := models.AIRecommendation{
@@ -88,7 +115,7 @@ func (s Service) checkRateLimit(ctx context.Context, userID string) error {
 		_ = s.redis.Expire(ctx, key, time.Hour).Err()
 	}
 	if count > int64(s.cfg.AIRateLimitPerHour) {
-		return errors.New("AI recommendation rate limit exceeded")
+		return errRateLimited
 	}
 	return nil
 }

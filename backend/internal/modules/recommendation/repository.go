@@ -5,6 +5,7 @@ import (
 
 	"ai-nutrition/backend/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Repository struct {
@@ -34,6 +35,10 @@ func (r Repository) Save(ctx context.Context, recommendation *models.AIRecommend
 func (r Repository) Delete(ctx context.Context, userID, id string) (int64, error) {
 	var rows int64
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var recommendation models.AIRecommendation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&recommendation, "id = ? AND user_id = ?", id, userID).Error; err != nil {
+			return err
+		}
 		if err := tx.Delete(&models.RecommendationFeedback{}, "recommendation_id = ?", id).Error; err != nil {
 			return err
 		}
@@ -42,6 +47,16 @@ func (r Repository) Delete(ctx context.Context, userID, id string) (int64, error
 		return result.Error
 	})
 	return rows, err
+}
+
+func (r Repository) LatestPreference(ctx context.Context, userID, kind string) (string, error) {
+	var feedback models.RecommendationFeedback
+	err := r.db.WithContext(ctx).Model(&feedback).
+		Joins("JOIN ai_recommendations ON ai_recommendations.id = recommendation_feedbacks.recommendation_id").
+		Where("ai_recommendations.user_id = ? AND ai_recommendations.type = ?", userID, kind).
+		Where("recommendation_feedbacks.suitability IN ?", []string{"too_difficult", "too_easy", "not_suitable", "general"}).
+		Order("recommendation_feedbacks.created_at DESC, recommendation_feedbacks.id DESC").Take(&feedback).Error
+	return feedback.Suitability, err
 }
 
 func (r Repository) CreateFeedback(ctx context.Context, feedback *models.RecommendationFeedback) error {

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -23,7 +24,7 @@ func AuthRequired(cfg config.Config, redisClient *redis.Client) gin.HandlerFunc 
 		tokenValue := strings.TrimPrefix(header, "Bearer ")
 		token, err := jwt.Parse(tokenValue, func(token *jwt.Token) (any, error) {
 			return []byte(cfg.JWTSecret), nil
-		})
+		}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 		if err != nil || !token.Valid {
 			httpctx.Error(c, http.StatusUnauthorized, "invalid token")
 			c.Abort()
@@ -45,11 +46,19 @@ func AuthRequired(cfg config.Config, redisClient *redis.Client) gin.HandlerFunc 
 		}
 
 		if redisClient != nil {
-			if err := redisClient.Get(c.Request.Context(), "session:"+sub).Err(); err != nil {
+			sessionID, _ := claims["jti"].(string)
+			activeID, err := redisClient.Get(c.Request.Context(), "session:"+sub).Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				httpctx.Error(c, http.StatusServiceUnavailable, "session service unavailable")
+				c.Abort()
+				return
+			}
+			if sessionID == "" || errors.Is(err, redis.Nil) || activeID != sessionID {
 				httpctx.Error(c, http.StatusUnauthorized, "session expired or logged out")
 				c.Abort()
 				return
 			}
+			c.Set("sessionId", sessionID)
 		}
 
 		httpctx.SetUserID(c, sub)

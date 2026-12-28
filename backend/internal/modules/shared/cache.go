@@ -8,7 +8,7 @@ import (
 )
 
 func DashboardCacheKey(userID string) string {
-	return fmt.Sprintf("dashboard:%s", userID)
+	return fmt.Sprintf("dashboard:v2:%s", userID)
 }
 
 func InvalidateDashboard(ctx context.Context, redisClient *redis.Client, userID string) {

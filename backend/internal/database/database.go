@@ -56,6 +56,7 @@ func Migrate(db *gorm.DB) error {
 		&models.AIRecommendation{},
 		&models.RecommendationFeedback{},
 		&models.ProgressReport{},
+		&models.ReportSchedule{},
 	)
 }
 

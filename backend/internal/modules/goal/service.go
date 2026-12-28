@@ -3,6 +3,7 @@ package goal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"ai-nutrition/backend/internal/models"
@@ -67,17 +68,15 @@ func (s Service) Update(ctx context.Context, userID, id string, req GoalRequest)
 		return goal, err
 	}
 	goal = mapGoal(goal, req, deadline)
-	if err := s.repo.Save(ctx, &goal); err != nil {
-		return goal, err
-	}
+	var milestones []models.GoalMilestone
 	if req.Milestones != nil {
-		milestones, err := resolveMilestones(goal, req)
+		milestones, err = resolveMilestones(goal, req)
 		if err != nil {
 			return goal, err
 		}
-		if err := s.repo.ReplaceMilestones(ctx, goal.ID, milestones); err != nil {
-			return goal, err
-		}
+	}
+	if err := s.repo.Update(ctx, goal, milestones); err != nil {
+		return goal, err
 	}
 	shared.InvalidateDashboard(ctx, s.redis, userID)
 	return s.repo.Get(ctx, userID, id)
@@ -91,8 +90,7 @@ func (s Service) UpdateStatus(ctx context.Context, userID, id, status string) (m
 	if err != nil {
 		return goal, err
 	}
-	goal.Status = status
-	if err := s.repo.Save(ctx, &goal); err != nil {
+	if err := s.repo.UpdateStatus(ctx, userID, id, status); err != nil {
 		return goal, err
 	}
 	shared.InvalidateDashboard(ctx, s.redis, userID)
@@ -112,7 +110,7 @@ func (s Service) UpdateMilestone(ctx context.Context, userID, goalID, milestoneI
 		return milestone, err
 	}
 	shared.InvalidateDashboard(ctx, s.redis, userID)
-	return milestone, nil
+	return s.repo.GetMilestone(ctx, goalID, milestoneID)
 }
 
 func (s Service) Delete(ctx context.Context, userID, id string) error {
@@ -137,7 +135,7 @@ func mapGoal(goal models.Goal, req GoalRequest, deadline time.Time) models.Goal 
 }
 
 func parseDate(value string) (time.Time, error) {
-	parsed, err := time.Parse("2006-01-02", value)
+	parsed, err := time.ParseInLocation("2006-01-02", value, time.Local)
 	if err != nil {
 		return time.Time{}, errors.New("deadline must be YYYY-MM-DD")
 	}
@@ -156,7 +154,8 @@ func buildMilestones(goal models.Goal) []models.GoalMilestone {
 		ratio := float64(i) / float64(milestoneCount)
 		milestones = append(milestones, models.GoalMilestone{
 			ID:          uuid.NewString(),
-			Title:       "Milestone " + string(rune('0'+i)),
+			GoalID:      goal.ID,
+			Title:       fmt.Sprintf("Milestone %d", i),
 			TargetValue: goal.TargetValue * ratio,
 			DueDate:     now.Add(time.Duration(totalDays*ratio) * 24 * time.Hour),
 			Completed:   false,
@@ -172,11 +171,14 @@ func resolveMilestones(goal models.Goal, req GoalRequest) ([]models.GoalMileston
 	milestones := make([]models.GoalMilestone, 0, len(req.Milestones))
 	for index, item := range req.Milestones {
 		if item.Title == "" {
-			item.Title = "Milestone " + string(rune('1'+index))
+			item.Title = fmt.Sprintf("Milestone %d", index+1)
 		}
 		dueDate, err := parseDate(item.DueDate)
 		if err != nil {
 			return nil, errors.New("milestone dueDate must be YYYY-MM-DD")
+		}
+		if dueDate.After(goal.Deadline) || item.TargetValue <= 0 {
+			return nil, errors.New("milestone target must be positive and its date must be on or before the goal deadline")
 		}
 		milestones = append(milestones, models.GoalMilestone{
 			ID:          uuid.NewString(),
